@@ -1,0 +1,51 @@
+{
+  "fetch": {
+    "saved_games": 40,
+    "cache_hits": 0,
+    "cache_misses": 40,
+    "evaluated_plies": 3037,
+    "workers": 2,
+    "parse_sec": 0.121,
+    "cache_lookup_sec": 0.011,
+    "stockfish_sec": 22.525,
+    "cache_size_kb": 208.0,
+    "api_fetch_sec": 0.939
+  },
+  "fetch_total_sec": 23.603,
+  "pgn_parse_sec": 0.71,
+  "model_mode": "loaded_from_disk",
+  "model_meta": {
+    "features": [
+      "legal",
+      "captures",
+      "checks",
+      "in_check",
+      "hanging",
+      "material",
+      "ply",
+      "win_before",
+      "recapture",
+      "elo"
+    ],
+    "train_games": 7939,
+    "train_moves": 486086,
+    "easy_q": 0.02299838818620448,
+    "hard_q": 0.09065443493641563,
+    "cv_roc_auc": 0.8116,
+    "cv_pr_auc": 0.2478,
+    "cv_brier": 0.06643
+  },
+  "model_sec": 0.081,
+  "stats_io_sec": 0.094,
+  "total_sec": 24.493,
+  "moves": 2937,
+  "games": 40,
+  "metrics": {
+    "roc_auc": 0.7358,
+    "pr_auc": 0.0836,
+    "brier": 0.0315,
+    "easy_q": 0.023,
+    "hard_q": 0.0907,
+    "model_size_kb": 694.1
+  }
+}

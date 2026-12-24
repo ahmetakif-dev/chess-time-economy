@@ -1,0 +1,21 @@
+{
+  "features": [
+    "legal",
+    "captures",
+    "checks",
+    "in_check",
+    "hanging",
+    "material",
+    "ply",
+    "win_before",
+    "recapture",
+    "elo"
+  ],
+  "train_games": 7939,
+  "train_moves": 486086,
+  "easy_q": 0.02299838818620448,
+  "hard_q": 0.09065443493641563,
+  "cv_roc_auc": 0.8116,
+  "cv_pr_auc": 0.2478,
+  "cv_brier": 0.06643
+}

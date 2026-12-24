@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local caches & large generated datasets
+cache/*.sqlite
+cache/*.sqlite-*
+*.pgn
+*.pgn.gz
+*.pgn.zst
+*.parquet
+
+# Keep the pretrained LightGBM model tracked
+!cache/difficulty_model.txt
+!cache/difficulty_model.txt.meta.json
+
+# Run output folders
+output/
+results_*/
+
+# Environment & IDE
+.env
+.env.*
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

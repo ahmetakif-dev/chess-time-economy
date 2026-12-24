@@ -1,0 +1,17 @@
+source,game_id,move_number,move_san,clock,spent,difficulty,loss,cpl,time_control,type
+lichess,https://lichess.org/game/lIAS7yHy,43,Kf5,213.0,39.0,0.0172907188364696,0.0,0.0,600+0,overthinking easy position
+lichess,https://lichess.org/game/xDlX7sec,15,Nb6,121.0,20.0,0.0006406735153621,2.65985734858316,73.0,180+0,overthinking easy position
+chess.com,https://www.chess.com/game/live/1ede26ba-f3ed-11f1-9521-8dd04901000f,44,Re7,19.7,17.1,0.0005716127896414,1.566686992255356,39.0,180+2,overthinking easy position
+lichess,https://lichess.org/game/NrMOe2Z4,48,Kg3,110.0,17.0,0.0005670771996077,0.0412791212513834,1.0,600+0,overthinking easy position
+lichess,https://lichess.org/game/NrMOe2Z4,54,Rc1,59.0,17.0,0.0006129578780643,1.5034182200271424,429.0,600+0,overthinking easy position
+chess.com,https://www.chess.com/game/live/d5e18f53-f67d-11f1-9fd8-4d50b101000f,5,Be7,60.2,12.800000000000004,0.015369928909805,2.839294029511578,31.0,60+1,overthinking easy position
+lichess,https://lichess.org/game/NrMOe2Z4,51,f4,77.0,12.0,0.0006204120189322,2.1526553348390074,61.0,600+0,overthinking easy position
+chess.com,https://www.chess.com/game/live/5c4fa7bb-fb9c-11f1-901b-3441de01000f,16,Qa5,32.2,10.400000000000002,0.0006998823005167,7.264744272337481,278.0,60+1,overthinking easy position
+chess.com,https://www.chess.com/game/live/6b60463a-f354-11f1-a361-a8d58a01000f,17,Qc3,133.5,2.6999999999999886,0.092111821672434,32.8063080431574,403.0,180+2,rushing difficult position
+lichess,https://lichess.org/game/tAYfj2xT,38,Bh3,39.0,1.0,0.1177528066729244,29.4151110102804,374.0,180+0,rushing difficult position
+chess.com,https://www.chess.com/game/live/8918e1a6-f67d-11f1-8ab3-4dd61901000f,13,Qc2,61.6,1.0,0.1124980877691799,25.220139151432903,281.0,60+1,rushing difficult position
+lichess,https://lichess.org/game/SucvMZNG,45,Rxc5,56.0,1.0,0.2649744648726321,23.6151852824574,282.0,180+0,rushing difficult position
+chess.com,https://www.chess.com/game/live/00643b80-fb9a-11f1-82f6-5410fc01000f,10,Nb6,271.6,4.7000000000000455,0.1176498573910761,22.915007438240732,435.0,300,rushing difficult position
+chess.com,https://www.chess.com/game/live/cd179f3f-f680-11f1-9be8-d84f3601000f,7,f3,58.6,1.2000000000000028,0.230999766277365,22.66866680577404,332.0,60+1,rushing difficult position
+chess.com,https://www.chess.com/game/live/ef143d03-f4a8-11f1-8ab3-4dd61901000f,16,d5,161.6,2.299999999999983,0.1290494307487396,19.883426096906184,227.0,180+2,rushing difficult position
+lichess,https://lichess.org/game/AUiAvgz6,20,Ra4,127.0,3.0,0.1802424799642392,18.41991055270546,220.0,180+0,rushing difficult position

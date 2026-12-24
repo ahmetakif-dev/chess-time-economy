@@ -1,0 +1,617 @@
+"""Lichess (Archive + Public API) and Chess.com (Public API PGN + Parallel Stockfish) hybrid data module.
+Optimizations:
+  1. SQLite game_id cache (cache.sqlite) — already-evaluated games are not analyzed again.
+  2. Parallel Stockfish (ProcessPoolExecutor) — each worker spawns its own Stockfish process once.
+  3. Detailed timing profile (api_fetch_sec, cache_lookup_sec, stockfish_sec, cache_hits, cache_misses).
+  4. Optional quiet mode (verbose=False) and localized progress callback for GUI frontends (e.g. Streamlit).
+"""
+import argparse
+import io
+import os
+import shutil
+import sqlite3
+import sys
+import time
+from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor, as_completed
+
+import chess.engine
+import chess.pgn
+import requests
+import zstandard as zstd
+
+DEFAULT_USER_AGENT = "ChessTimeEconomy/1.0"
+ProgressCallback = Callable[[str, float | None], None]
+
+
+def _emit(msg: str, verbose: bool = True, progress_cb: ProgressCallback | None = None, pct: float | None = None):
+    if progress_cb is not None:
+        progress_cb(msg, pct)
+    if verbose:
+        print(msg)
+
+
+def _msg(lang: str, tr: str, en: str) -> str:
+    return tr if lang == "tr" else en
+
+
+def build_user_agent(github_user: str | None = None) -> str:
+    """Build a User-Agent string personalized with the caller's GitHub username."""
+    username = (github_user or os.getenv("GITHUB_USERNAME", "")).strip().lstrip("@")
+    if username:
+        return f"{DEFAULT_USER_AGENT} (+https://github.com/{username}/chess-time-economy)"
+    return DEFAULT_USER_AGENT
+
+
+def resolve_github_user(github_user: str | None = None, allow_prompt: bool = True) -> str | None:
+    """Resolve GitHub username from argument, env var, or optional interactive prompt."""
+    username = (github_user or os.getenv("GITHUB_USERNAME", "")).strip().lstrip("@")
+    if username:
+        return username
+    if allow_prompt and sys.stdin.isatty():
+        entered = input("Enter your GitHub username (press Enter to skip): ").strip().lstrip("@")
+        return entered or None
+    return None
+
+
+LICHESS_LIST_URL = "https://database.lichess.org/standard/list.txt"
+LICHESS_USER_API = "https://lichess.org/api/games/user/{username}"
+CHESSCOM_ARCHIVES_API = "https://api.chess.com/pub/player/{username}/games/archives"
+
+
+def find_stockfish() -> str | None:
+    found = shutil.which("stockfish")
+    if found:
+        return found
+    for candidate in ("/usr/games/stockfish", "/usr/local/bin/stockfish", "/usr/bin/stockfish"):
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def extract_game_id(headers: chess.pgn.Headers, fallback_idx: int) -> tuple[str, str]:
+    site = headers.get("Site", "")
+    link = headers.get("Link", "")
+    source = "chess.com" if "chess.com" in site.lower() or "chess.com" in link.lower() else "lichess"
+    gid = link if link else (site if site and site not in ("?", "Chess.com") else f"{source}:{fallback_idx}")
+    return gid, source
+
+
+def init_cache_db(cache_path: str) -> sqlite3.Connection:
+    os.makedirs(os.path.dirname(os.path.abspath(cache_path)), exist_ok=True)
+    conn = sqlite3.connect(cache_path)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS games_cache (
+            game_id TEXT PRIMARY KEY,
+            source TEXT NOT NULL,
+            depth INTEGER NOT NULL,
+            pgn_text TEXT NOT NULL,
+            plies INTEGER NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    return conn
+
+
+def _worker_eval_batch(args: tuple[list[tuple[str, str, str]], str, int, int | None]):
+    """Opens a single Stockfish instance in a separate process and evaluates a batch of games."""
+    items, sf_path, depth, nodes = args
+    results = []
+    total_plies = 0
+    limit = chess.engine.Limit(nodes=nodes) if nodes else chess.engine.Limit(depth=depth)
+
+    with chess.engine.SimpleEngine.popen_uci(sf_path) as engine:
+        engine.configure({"Threads": 1, "Hash": 32})
+        for gid, source, raw_text in items:
+            game = chess.pgn.read_game(io.StringIO(raw_text))
+            if game is None:
+                continue
+            nodes_list = list(game.mainline())
+            board = game.board()
+            evaluated = 0
+            for node in nodes_list:
+                board.push(node.move)
+                if node.eval() is None:
+                    info = engine.analyse(board, limit)
+                    if "score" in info:
+                        node.set_eval(info["score"])
+                        evaluated += 1
+            total_plies += evaluated
+            out_buf = io.StringIO()
+            print(game, file=out_buf, end="\n\n")
+            results.append((gid, source, depth, out_buf.getvalue(), evaluated))
+    return results, total_plies
+
+
+def annotate_pgn_with_stockfish(
+    raw_pgn_text: str,
+    output_path: str,
+    max_games: int,
+    stockfish_depth: int = 10,
+    stockfish_nodes: int | None = None,
+    stockfish_path: str | None = None,
+    workers: int | None = None,
+    cache_path: str | None = None,
+    append: bool = False,
+    verbose: bool = True,
+    progress_cb: ProgressCallback | None = None,
+    lang: str = "en",
+) -> dict:
+    """Evaluates PGN text using an SQLite cache and parallel Stockfish workers.
+    Returns a dictionary containing detailed timing breakdown and cache statistics.
+    """
+    t_parse_start = time.perf_counter()
+    pgn_io = io.StringIO(raw_pgn_text)
+    candidates: list[tuple[str, str, str]] = []
+    idx = 0
+
+    while len(candidates) < max_games:
+        game = chess.pgn.read_game(pgn_io)
+        if game is None:
+            break
+        idx += 1
+        h = game.headers
+        if h.get("Variant", "Standard") != "Standard":
+            continue
+        tc = h.get("TimeControl", "")
+        if tc in ("", "-") or "/" in tc:
+            continue
+        moves = list(game.mainline())
+        if len(moves) < 12 or not any(nd.clock() is not None for nd in moves):
+            continue
+        gid, source = extract_game_id(h, idx)
+        buf = io.StringIO()
+        print(game, file=buf, end="\n\n")
+        candidates.append((gid, source, buf.getvalue()))
+    parse_sec = time.perf_counter() - t_parse_start
+
+    t_cache_start = time.perf_counter()
+    cached_outputs: dict[str, str] = {}
+    to_evaluate: list[tuple[str, str, str]] = []
+    conn = init_cache_db(cache_path) if cache_path else None
+
+    if conn is not None:
+        gids = [c[0] for c in candidates]
+        if gids:
+            q_marks = ",".join("?" for _ in gids)
+            rows = conn.execute(
+                f"SELECT game_id, pgn_text, depth FROM games_cache WHERE game_id IN ({q_marks})",
+                gids,
+            ).fetchall()
+            for gid, pgn_text, cached_depth in rows:
+                if cached_depth >= stockfish_depth:
+                    cached_outputs[gid] = pgn_text
+
+        for gid, source, txt in candidates:
+            if gid not in cached_outputs:
+                to_evaluate.append((gid, source, txt))
+    else:
+        to_evaluate = list(candidates)
+    cache_lookup_sec = time.perf_counter() - t_cache_start
+
+    t_sf_start = time.perf_counter()
+    evaluated_outputs: dict[str, str] = {}
+    evaluated_plies = 0
+    used_workers = 0
+
+    if to_evaluate:
+        sf = stockfish_path or find_stockfish()
+        if not sf:
+            raise RuntimeError(
+                _msg(
+                    lang,
+                    "Stockfish bulunamadı. Chess.com oyunlarını değerlendirmek için Stockfish kurulu olmalıdır.",
+                    "Stockfish not found. Install Stockfish to evaluate Chess.com games or games missing [%eval] tags.",
+                )
+            )
+        n_workers = workers or max(1, os.cpu_count() or 1)
+        n_workers = min(n_workers, len(to_evaluate))
+        used_workers = n_workers
+
+        _emit(
+            _msg(
+                lang,
+                f"Stockfish ile {len(to_evaluate)} oyun değerlendiriliyor ({n_workers} çekirdek, derinlik {stockfish_depth})...",
+                f"Evaluating {len(to_evaluate)} games with Stockfish ({n_workers} workers, depth {stockfish_depth})...",
+            ),
+            verbose=False,
+            progress_cb=progress_cb,
+            pct=0.45,
+        )
+
+        # Distribute games evenly across workers
+        batches: list[list[tuple[str, str, str]]] = [[] for _ in range(n_workers)]
+        for i, item in enumerate(to_evaluate):
+            batches[i % n_workers].append(item)
+
+        new_cache_rows = []
+        done_batches = 0
+        total_batches = sum(1 for b in batches if b)
+
+        if n_workers == 1:
+            res, pl = _worker_eval_batch((batches[0], sf, stockfish_depth, stockfish_nodes))
+            evaluated_plies += pl
+            for gid, source, depth, pgn_txt, plies in res:
+                evaluated_outputs[gid] = pgn_txt
+                new_cache_rows.append((gid, source, depth, pgn_txt, plies, time.time()))
+            _emit(
+                _msg(lang, "Stockfish analizi tamamlandı.", "Stockfish evaluation completed."),
+                verbose=False,
+                progress_cb=progress_cb,
+                pct=0.75,
+            )
+        else:
+            with ProcessPoolExecutor(max_workers=n_workers) as pool:
+                futs = [
+                    pool.submit(_worker_eval_batch, (b, sf, stockfish_depth, stockfish_nodes))
+                    for b in batches
+                    if b
+                ]
+                for fut in as_completed(futs):
+                    res, pl = fut.result()
+                    done_batches += 1
+                    evaluated_plies += pl
+                    for gid, source, depth, pgn_txt, plies in res:
+                        evaluated_outputs[gid] = pgn_txt
+                        new_cache_rows.append((gid, source, depth, pgn_txt, plies, time.time()))
+                    pct = 0.45 + 0.30 * (done_batches / max(1, total_batches))
+                    _emit(
+                        _msg(
+                            lang,
+                            f"Stockfish değerlendirmesi sürüyor ({done_batches}/{total_batches} grup tamamlandı)...",
+                            f"Stockfish evaluation in progress ({done_batches}/{total_batches} batches done)...",
+                        ),
+                        verbose=False,
+                        progress_cb=progress_cb,
+                        pct=pct,
+                    )
+
+        if conn is not None and new_cache_rows:
+            conn.executemany(
+                "INSERT OR REPLACE INTO games_cache (game_id, source, depth, pgn_text, plies, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                new_cache_rows,
+            )
+            conn.commit()
+    stockfish_sec = time.perf_counter() - t_sf_start
+
+    if conn is not None:
+        conn.close()
+
+    # Write PGN file preserving original order
+    mode = "a" if append else "w"
+    saved_games = 0
+    with open(output_path, mode, encoding="utf-8") as out:
+        for gid, _, _ in candidates:
+            txt = cached_outputs.get(gid) or evaluated_outputs.get(gid)
+            if txt:
+                out.write(txt)
+                saved_games += 1
+
+    cache_size_kb = os.path.getsize(cache_path) / 1024 if (cache_path and os.path.exists(cache_path)) else 0.0
+    return {
+        "saved_games": saved_games,
+        "cache_hits": len(cached_outputs),
+        "cache_misses": len(to_evaluate),
+        "evaluated_plies": evaluated_plies,
+        "workers": used_workers,
+        "parse_sec": round(parse_sec, 3),
+        "cache_lookup_sec": round(cache_lookup_sec, 3),
+        "stockfish_sec": round(stockfish_sec, 3),
+        "cache_size_kb": round(cache_size_kb, 1),
+    }
+
+
+def get_latest_archive_url(session: requests.Session) -> str:
+    resp = session.get(LICHESS_LIST_URL, timeout=20)
+    resp.raise_for_status()
+    for line in resp.text.splitlines():
+        url = line.strip()
+        if url.endswith(".pgn.zst"):
+            return url
+    raise RuntimeError("No .pgn.zst archive found in Lichess list.txt.")
+
+
+def fetch_from_user_api(
+    username: str,
+    max_games: int,
+    output_path: str,
+    perf_types: str = "bullet,blitz,rapid",
+    analysed_only: bool = True,
+    github_user: str | None = None,
+    verbose: bool = True,
+    progress_cb: ProgressCallback | None = None,
+    lang: str = "en",
+) -> dict:
+    t0 = time.perf_counter()
+    user_agent = build_user_agent(github_user)
+    session = requests.Session()
+    session.headers.update({"User-Agent": user_agent, "Accept": "application/x-chess-pgn"})
+    url = LICHESS_USER_API.format(username=username)
+    params = {
+        "max": max_games,
+        "evals": "true",
+        "clocks": "true",
+        "opening": "true",
+        "rated": "true",
+        "perfType": perf_types,
+    }
+    if analysed_only:
+        params["analysed"] = "true"
+    _emit(f"[LICHESS API] Fetching: {url} (max={max_games}, perfType={perf_types})", verbose=verbose)
+    if progress_cb:
+        progress_cb(
+            _msg(lang, f"Lichess oyunları indiriliyor ({username})...", f"Downloading Lichess games ({username})..."),
+            0.20,
+        )
+    with session.get(url, params=params, stream=True, timeout=60) as resp:
+        resp.raise_for_status()
+        with open(output_path, "wb") as out:
+            for chunk in resp.iter_content(chunk_size=65536):
+                if chunk:
+                    out.write(chunk)
+    elapsed = time.perf_counter() - t0
+    with open(output_path, "r", encoding="utf-8", errors="replace") as f:
+        count = sum(1 for line in f if line.startswith("[Event "))
+    _emit(f"[LICHESS API] Done: {count} games ({elapsed:.2f}s) -> {output_path}", verbose=verbose)
+    if progress_cb:
+        progress_cb(
+            _msg(lang, f"{count} Lichess oyunu alındı ({elapsed:.1f} sn).", f"Fetched {count} Lichess games ({elapsed:.1f} s)."),
+            0.55,
+        )
+    return {"saved_games": count, "api_fetch_sec": round(elapsed, 3)}
+
+
+def fetch_from_archive_stream(
+    target_games: int,
+    output_path: str,
+    archive_url: str | None = None,
+    only_speed: str | None = None,
+    max_scanned: int = 200000,
+    github_user: str | None = None,
+    verbose: bool = True,
+    progress_cb: ProgressCallback | None = None,
+) -> dict:
+    t0 = time.perf_counter()
+    user_agent = build_user_agent(github_user)
+    session = requests.Session()
+    session.headers.update({"User-Agent": user_agent})
+    url = archive_url or get_latest_archive_url(session)
+    _emit(f"[LICHESS ARCHIVE] Starting stream: {url}", verbose=verbose)
+
+    saved = 0
+    scanned = 0
+    with session.get(url, stream=True, timeout=60) as resp:
+        resp.raise_for_status()
+        dctx = zstd.ZstdDecompressor()
+        with dctx.stream_reader(resp.raw) as reader:
+            text_stream = io.TextIOWrapper(reader, encoding="utf-8", errors="replace")
+            with open(output_path, "w", encoding="utf-8") as out:
+                game_lines: list[str] = []
+                in_moves = False
+                tc_val = ""
+                is_standard = True
+
+                def flush_game():
+                    nonlocal saved, scanned
+                    if not game_lines:
+                        return
+                    scanned += 1
+                    full = "".join(game_lines)
+                    if is_standard and "[%clk " in full and "[%eval " in full:
+                        if only_speed:
+                            try:
+                                if "+" in tc_val:
+                                    base, inc = map(int, tc_val.split("+"))
+                                else:
+                                    base, inc = int(tc_val), 0
+                                eff = base + 40 * inc
+                                sp = "bullet" if eff < 180 else "blitz" if eff < 480 else "rapid+"
+                                if sp != only_speed:
+                                    return
+                            except (ValueError, AttributeError):
+                                return
+                        out.write(full)
+                        if not full.endswith("\n\n"):
+                            out.write("\n")
+                        saved += 1
+                        if saved % 500 == 0:
+                            _emit(
+                                f"  -> {saved}/{target_games} games saved (scanned: {scanned}, {time.perf_counter()-t0:.1f}s)",
+                                verbose=verbose,
+                                progress_cb=progress_cb,
+                                pct=min(0.9, saved / max(1, target_games)),
+                            )
+
+                for line in text_stream:
+                    if line.startswith("[Event ") and in_moves:
+                        flush_game()
+                        game_lines = []
+                        in_moves = False
+                        tc_val = ""
+                        is_standard = True
+                        if saved >= target_games or scanned >= max_scanned:
+                            break
+                    if line.startswith("[TimeControl "):
+                        tc_val = line.split('"')[1] if '"' in line else ""
+                    elif line.startswith("[Variant "):
+                        if '"Standard"' not in line:
+                            is_standard = False
+                    elif line.startswith("1. "):
+                        in_moves = True
+                    game_lines.append(line)
+                else:
+                    if saved < target_games and scanned < max_scanned:
+                        flush_game()
+
+    elapsed = time.perf_counter() - t0
+    _emit(f"[LICHESS ARCHIVE] Done: {saved} games (scanned: {scanned}, {elapsed:.1f}s) -> {output_path}", verbose=verbose)
+    return {"saved_games": saved, "scanned": scanned, "api_fetch_sec": round(elapsed, 3)}
+
+
+def fetch_from_chesscom_api(
+    username: str,
+    max_games: int,
+    output_path: str,
+    months: int = 2,
+    stockfish_depth: int = 10,
+    stockfish_nodes: int | None = None,
+    workers: int | None = None,
+    cache_path: str | None = "cache/cache.sqlite",
+    append: bool = False,
+    github_user: str | None = None,
+    verbose: bool = True,
+    progress_cb: ProgressCallback | None = None,
+    lang: str = "en",
+) -> dict:
+    t_api = time.perf_counter()
+    user_agent = build_user_agent(github_user)
+    session = requests.Session()
+    session.headers.update({"User-Agent": user_agent})
+    arch_url = CHESSCOM_ARCHIVES_API.format(username=username.lower())
+    _emit(f"[CHESS.COM API] Fetching archive list: {arch_url}", verbose=verbose)
+    if progress_cb:
+        progress_cb(
+            _msg(lang, f"Chess.com arşiv listesi alınıyor ({username})...", f"Fetching Chess.com archive list ({username})..."),
+            0.15,
+        )
+    resp = session.get(arch_url, timeout=20)
+    resp.raise_for_status()
+    archives = resp.json().get("archives", [])
+    if not archives:
+        raise RuntimeError(
+            _msg(
+                lang,
+                f"Chess.com kullanıcısı '{username}' için oyun arşivi bulunamadı.",
+                f"No archives found for Chess.com user '{username}'.",
+            )
+        )
+
+    raw_chunks: list[str] = []
+    selected = list(reversed(archives[-months:]))
+    for idx, url in enumerate(selected, start=1):
+        pgn_url = f"{url}/pgn"
+        _emit(f"[CHESS.COM API] Downloading PGN: {pgn_url}", verbose=verbose)
+        if progress_cb:
+            progress_cb(
+                _msg(
+                    lang,
+                    f"Chess.com PGN indiriliyor ({idx}/{len(selected)} ay)...",
+                    f"Downloading Chess.com PGN ({idx}/{len(selected)} months)...",
+                ),
+                0.15 + 0.20 * (idx / max(1, len(selected))),
+            )
+        r = session.get(pgn_url, timeout=30)
+        r.raise_for_status()
+        if r.text.strip():
+            raw_chunks.append(r.text)
+    api_fetch_sec = time.perf_counter() - t_api
+
+    combined = "\n\n".join(raw_chunks)
+    if "[%clk " not in combined:
+        raise RuntimeError(
+            _msg(
+                lang,
+                "Chess.com PGN yanıtında süre ([%clk]) bilgisi bulunamadı.",
+                "No [%clk] tags found in Chess.com PGN response.",
+            )
+        )
+
+    stats = annotate_pgn_with_stockfish(
+        raw_pgn_text=combined,
+        output_path=output_path,
+        max_games=max_games,
+        stockfish_depth=stockfish_depth,
+        stockfish_nodes=stockfish_nodes,
+        workers=workers,
+        cache_path=cache_path,
+        append=append,
+        verbose=verbose,
+        progress_cb=progress_cb,
+        lang=lang,
+    )
+    stats["api_fetch_sec"] = round(api_fetch_sec, 3)
+    _emit(
+        f"[CHESS.COM API] Done: {stats['saved_games']} games | "
+        f"API {stats['api_fetch_sec']:.2f}s | Cache hits {stats['cache_hits']}/{stats['saved_games']} | "
+        f"Stockfish ({stats['workers']} workers) {stats['stockfish_sec']:.2f}s",
+        verbose=verbose,
+    )
+    return stats
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Optimized Lichess + Chess.com hybrid PGN fetcher")
+    ap.add_argument("--source", choices=["archive", "user", "chesscom", "hybrid"], default="archive")
+    ap.add_argument("--player", help="Username")
+    ap.add_argument("--chesscom-player", default="hikaru")
+    ap.add_argument("--chesscom-games", type=int, default=20)
+    ap.add_argument("--sf-depth", type=int, default=10)
+    ap.add_argument("--sf-nodes", type=int, default=None, help="Fixed node limit instead of depth (e.g., 25000)")
+    ap.add_argument("--workers", type=int, default=None, help="Number of parallel Stockfish worker processes")
+    ap.add_argument("--cache", default="cache/cache.sqlite", help="SQLite game_id cache path")
+    ap.add_argument("--months", type=int, default=2)
+    ap.add_argument("--archive-url", default=None)
+    ap.add_argument("--target-games", type=int, default=3000)
+    ap.add_argument("--max-scan", type=int, default=200000)
+    ap.add_argument("--speed", choices=["bullet", "blitz", "rapid+"], default=None)
+    ap.add_argument("--github-user", default=None, help="Your GitHub username for the HTTP User-Agent header")
+    ap.add_argument("--output", default="real_games.pgn")
+    args = ap.parse_args()
+    gh_user = resolve_github_user(args.github_user)
+    print(f"[CONFIG] User-Agent: {build_user_agent(gh_user)}")
+
+    if args.source == "user":
+        if not args.player:
+            sys.exit("Error: --player is required for --source user.")
+        fetch_from_user_api(args.player, args.target_games, args.output, github_user=gh_user)
+    elif args.source == "chesscom":
+        if not args.player:
+            sys.exit("Error: --player is required for --source chesscom.")
+        fetch_from_chesscom_api(
+            args.player,
+            args.target_games,
+            args.output,
+            months=args.months,
+            stockfish_depth=args.sf_depth,
+            stockfish_nodes=args.sf_nodes,
+            workers=args.workers,
+            cache_path=args.cache,
+            github_user=gh_user,
+        )
+    elif args.source == "hybrid":
+        fetch_from_archive_stream(
+            target_games=args.target_games,
+            output_path=args.output,
+            archive_url=args.archive_url,
+            only_speed=args.speed,
+            max_scanned=args.max_scan,
+            github_user=gh_user,
+        )
+        fetch_from_chesscom_api(
+            args.chesscom_player,
+            args.chesscom_games,
+            args.output,
+            months=args.months,
+            stockfish_depth=args.sf_depth,
+            stockfish_nodes=args.sf_nodes,
+            workers=args.workers,
+            cache_path=args.cache,
+            append=True,
+            github_user=gh_user,
+        )
+    else:
+        fetch_from_archive_stream(
+            target_games=args.target_games,
+            output_path=args.output,
+            archive_url=args.archive_url,
+            only_speed=args.speed,
+            max_scanned=args.max_scan,
+            github_user=gh_user,
+        )
+
+
+if __name__ == "__main__":
+    main()
