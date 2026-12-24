@@ -185,7 +185,7 @@ def _worker_eval_batch(args: tuple[list[tuple[str, str, str]], str, int, int | N
     limit = chess.engine.Limit(nodes=nodes) if nodes else chess.engine.Limit(depth=depth)
 
     with chess.engine.SimpleEngine.popen_uci(sf_path) as engine:
-        engine.configure({"Threads": 1, "Hash": 32})
+        engine.configure({"Threads": 1, "Hash": 16})
         for gid, source, raw_text in items:
             game = chess.pgn.read_game(io.StringIO(raw_text))
             if game is None:
@@ -288,9 +288,9 @@ def annotate_pgn_with_stockfish(
                     "Stockfish not found. Install Stockfish to evaluate Chess.com games or games missing [%eval] tags.",
                 )
             )
-        n_workers = workers or max(1, os.cpu_count() or 1)
+        is_cloud = os.path.exists("/mount/src") or os.getenv("STREAMLIT_SHARING_MODE") == "true"
+        n_workers = 1 if is_cloud else (workers or max(1, os.cpu_count() or 1))
         n_workers = min(n_workers, len(to_evaluate))
-        used_workers = n_workers
 
         _emit(
             _msg(
