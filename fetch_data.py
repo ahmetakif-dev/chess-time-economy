@@ -108,12 +108,45 @@ CHESSCOM_ARCHIVES_API = "https://api.chess.com/pub/player/{username}/games/archi
 
 
 def find_stockfish() -> str | None:
-    found = shutil.which("stockfish")
-    if found:
-        return found
+    """Locate a Stockfish binary across PATH, env var, Linux system paths, and common Windows locations."""
+    env_path = os.getenv("STOCKFISH_PATH", "").strip().strip('"')
+    if env_path and os.path.isfile(env_path):
+        return env_path
+
+    for name in ("stockfish", "stockfish.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+
     for candidate in ("/usr/games/stockfish", "/usr/local/bin/stockfish", "/usr/bin/stockfish"):
         if os.path.exists(candidate):
             return candidate
+
+    # Common Windows install/extract locations (handles versioned names like stockfish-windows-x86-64-avx2.exe)
+    if os.name == "nt":
+        import glob
+
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        local_app = os.getenv("LOCALAPPDATA", "")
+        search_roots = [
+            base_dir,
+            os.path.dirname(base_dir),
+            r"C:\stockfish",
+            r"C:\Program Files\Stockfish",
+            os.path.join(local_app, "Microsoft", "WinGet", "Packages") if local_app else "",
+            os.path.join(os.path.expanduser("~"), "Downloads"),
+            os.path.join(os.path.expanduser("~"), "Desktop"),
+        ]
+        for root in search_roots:
+            if not root or not os.path.isdir(root):
+                continue
+            direct = glob.glob(os.path.join(root, "stockfish*.exe"))
+            if direct:
+                return sorted(direct)[0]
+            nested = glob.glob(os.path.join(root, "*stockfish*", "**", "stockfish*.exe"), recursive=True)
+            if nested:
+                return sorted(nested)[0]
+
     return None
 
 
