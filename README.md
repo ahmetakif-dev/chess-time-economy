@@ -2,7 +2,7 @@
 
 Difficulty-adjusted time pressure, time allocation (**Allocation Skill**), and blunder analysis engine for **Lichess** and **Chess.com** games — available as a bilingual (**EN / TR**) **Streamlit** web app and CLI.
 
-> **Live Demo:** _Add your Streamlit Community Cloud URL here after deploying._  
+> **Live Demo:** https://chess-time-economy-23fggr2rdx4y2nqvtbtkrb.streamlit.app
 > **Quick Preview:** Works directly with any **Lichess** username; **Chess.com** games are evaluated on the fly using **Stockfish** via `packages.txt`.
 
 ![Pipeline Input and Output Overview](sample_outputs/input_output_example.png)
