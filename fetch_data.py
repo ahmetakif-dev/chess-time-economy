@@ -19,6 +19,8 @@ import chess.engine
 import chess.pgn
 import requests
 import zstandard as zstd
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 DEFAULT_USER_AGENT = "ChessTimeEconomy/1.0"
 ProgressCallback = Callable[[str, float | None], None]
@@ -41,6 +43,26 @@ def build_user_agent(github_user: str | None = None) -> str:
     if username:
         return f"{DEFAULT_USER_AGENT} (+https://github.com/{username}/chess-time-economy)"
     return DEFAULT_USER_AGENT
+
+
+def create_http_session(extra_headers: dict[str, str] | None = None) -> requests.Session:
+    """Create a requests.Session with automatic retries for transient disconnects (e.g. Errno 104)."""
+    session = requests.Session()
+    retry = Retry(
+        total=3,
+        connect=3,
+        read=3,
+        backoff_factor=1.0,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+        raise_on_status=False,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    if extra_headers:
+        session.headers.update(extra_headers)
+    return session
 
 
 def resolve_github_user(github_user: str | None = None, allow_prompt: bool = True) -> str | None:
@@ -327,8 +349,7 @@ def fetch_from_user_api(
 ) -> dict:
     t0 = time.perf_counter()
     user_agent = build_user_agent(github_user)
-    session = requests.Session()
-    session.headers.update({"User-Agent": user_agent, "Accept": "application/x-chess-pgn"})
+    session = create_http_session({"User-Agent": user_agent, "Accept": "application/x-chess-pgn"})
     url = LICHESS_USER_API.format(username=username)
     params = {
         "max": max_games,
@@ -376,8 +397,7 @@ def fetch_from_archive_stream(
 ) -> dict:
     t0 = time.perf_counter()
     user_agent = build_user_agent(github_user)
-    session = requests.Session()
-    session.headers.update({"User-Agent": user_agent})
+    session = create_http_session({"User-Agent": user_agent})
     url = archive_url or get_latest_archive_url(session)
     _emit(f"[LICHESS ARCHIVE] Starting stream: {url}", verbose=verbose)
 
@@ -468,8 +488,7 @@ def fetch_from_chesscom_api(
 ) -> dict:
     t_api = time.perf_counter()
     user_agent = build_user_agent(github_user)
-    session = requests.Session()
-    session.headers.update({"User-Agent": user_agent})
+    session = create_http_session({"User-Agent": user_agent})
     arch_url = CHESSCOM_ARCHIVES_API.format(username=username.lower())
     _emit(f"[CHESS.COM API] Fetching archive list: {arch_url}", verbose=verbose)
     if progress_cb:
