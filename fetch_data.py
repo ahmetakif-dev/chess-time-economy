@@ -22,7 +22,7 @@ import zstandard as zstd
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-DEFAULT_USER_AGENT = "ChessTimeEconomy/1.0"
+DEFAULT_USER_AGENT = "ChessTimeEconomy/1.0 (+https://github.com/ahmetakif-dev/chess-time-economy)"
 ProgressCallback = Callable[[str, float | None], None]
 
 
@@ -41,12 +41,12 @@ def build_user_agent(github_user: str | None = None) -> str:
     """Build a User-Agent string personalized with the caller's GitHub username."""
     username = (github_user or os.getenv("GITHUB_USERNAME", "")).strip().lstrip("@")
     if username:
-        return f"{DEFAULT_USER_AGENT} (+https://github.com/{username}/chess-time-economy)"
+        return f"ChessTimeEconomy/1.0 (+https://github.com/{username}/chess-time-economy)"
     return DEFAULT_USER_AGENT
 
 
 def create_http_session(extra_headers: dict[str, str] | None = None) -> requests.Session:
-    """Create a requests.Session with automatic retries for transient disconnects (e.g. Errno 104)."""
+    """Create a requests.Session with automatic retries and Connection: close for transient resets."""
     session = requests.Session()
     retry = Retry(
         total=3,
@@ -60,9 +60,35 @@ def create_http_session(extra_headers: dict[str, str] | None = None) -> requests
     adapter = HTTPAdapter(max_retries=retry)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
+    session.headers.update({"Connection": "close"})
     if extra_headers:
         session.headers.update(extra_headers)
     return session
+
+
+def _get_with_retry(url: str, headers: dict[str, str], timeout: int = 25, attempts: int = 4) -> requests.Response:
+    """Perform a GET with a fresh session per retry so Errno 104 resets recover cleanly."""
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        session = create_http_session(headers)
+        try:
+            resp = session.get(url, timeout=timeout)
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt < attempts:
+                time.sleep(min(8.0, 1.0 * (2 ** (attempt - 1))))
+                continue
+            resp.raise_for_status()
+            return resp
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+            last_exc = exc
+            if attempt < attempts:
+                time.sleep(min(8.0, 1.0 * (2 ** (attempt - 1))))
+                continue
+            raise
+        finally:
+            session.close()
+    if last_exc:
+        raise last_exc
+    raise RuntimeError(f"Request failed: {url}")
 
 
 def resolve_github_user(github_user: str | None = None, allow_prompt: bool = True) -> str | None:
@@ -488,7 +514,7 @@ def fetch_from_chesscom_api(
 ) -> dict:
     t_api = time.perf_counter()
     user_agent = build_user_agent(github_user)
-    session = create_http_session({"User-Agent": user_agent})
+    req_headers = {"User-Agent": user_agent, "Accept": "application/json, text/plain, */*"}
     arch_url = CHESSCOM_ARCHIVES_API.format(username=username.lower())
     _emit(f"[CHESS.COM API] Fetching archive list: {arch_url}", verbose=verbose)
     if progress_cb:
@@ -496,8 +522,16 @@ def fetch_from_chesscom_api(
             _msg(lang, f"Chess.com arşiv listesi alınıyor ({username})...", f"Fetching Chess.com archive list ({username})..."),
             0.15,
         )
-    resp = session.get(arch_url, timeout=20)
-    resp.raise_for_status()
+    try:
+        resp = _get_with_retry(arch_url, headers=req_headers, timeout=20, attempts=4)
+    except requests.exceptions.RequestException as exc:
+        raise RuntimeError(
+            _msg(
+                lang,
+                f"Chess.com sunucusu bağlantıyı kesti (Errno 104 / ağ hatası). Streamlit Cloud paylaşımlı IP'si Chess.com tarafından geçici olarak kısıtlanıyor olabilir. Biraz sonra tekrar deneyin veya Lichess kullanın. ({exc})",
+                f"Chess.com closed the connection (Errno 104 / network error). Streamlit Cloud's shared IP may be throttled by Chess.com. Please retry later or use Lichess. ({exc})",
+            )
+        ) from exc
     archives = resp.json().get("archives", [])
     if not archives:
         raise RuntimeError(
@@ -522,10 +556,16 @@ def fetch_from_chesscom_api(
                 ),
                 0.15 + 0.20 * (idx / max(1, len(selected))),
             )
-        r = session.get(pgn_url, timeout=30)
-        r.raise_for_status()
-        if r.text.strip():
-            raw_chunks.append(r.text)
+        try:
+            r = _get_with_retry(pgn_url, headers=req_headers, timeout=30, attempts=3)
+            if r.text.strip():
+                raw_chunks.append(r.text)
+        except requests.exceptions.RequestException:
+            # Fallback to primary JSON monthly archive endpoint (contains embedded PGN per game)
+            rj = _get_with_retry(url, headers=req_headers, timeout=30, attempts=3)
+            pgns = [g.get("pgn", "") for g in rj.json().get("games", []) if g.get("pgn")]
+            if pgns:
+                raw_chunks.append("\n\n".join(pgns))
     api_fetch_sec = time.perf_counter() - t_api
 
     combined = "\n\n".join(raw_chunks)
