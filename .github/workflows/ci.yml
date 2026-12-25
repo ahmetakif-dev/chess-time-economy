@@ -28,4 +28,4 @@ jobs:
         run: python -m py_compile app.py fetch_data.py time_economy.py
 
       - name: Run smoke tests
-        run: pytest -q
+        run: python -m pytest -q
