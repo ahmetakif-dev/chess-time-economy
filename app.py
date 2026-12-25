@@ -792,11 +792,15 @@ with st.sidebar:
         workers = 1
         sf_available = True
     else:
-        target_games = st.slider(T["target_games"], 10, 80, 30, step=5)
-        months = st.slider(T["months"], 1, 6, 2)
-        sf_depth = st.select_slider(T["sf_depth"], options=[8, 10, 12, 14], value=10)
+        target_games = st.slider(T["target_games"], 5, 20, 10, step=5)
+        months = st.slider(T["months"], 1, 2, 1)
+        sf_depth = st.select_slider(T["sf_depth"], options=[8, 9, 10], value=8)
         max_cpu = max(1, os.cpu_count() or 1)
-        workers = st.slider(T["workers"], 1, max_cpu, min(4, max_cpu))
+        is_cloud = os.path.exists("/mount/src") or os.getenv("STREAMLIT_SHARING_MODE") == "true"
+        if is_cloud or max_cpu == 1:
+            workers = 1  # bellek tasarrufu; tek değerli slider Streamlit'te hata verir
+        else:
+            workers = st.slider(T["workers"], 1, max_cpu, min(4, max_cpu))
         perf_types = []
         analysed_only = False
 

@@ -14,6 +14,7 @@ import sys
 import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 
 import chess.engine
 import chess.pgn
@@ -291,6 +292,7 @@ def annotate_pgn_with_stockfish(
         is_cloud = os.path.exists("/mount/src") or os.getenv("STREAMLIT_SHARING_MODE") == "true"
         n_workers = 1 if is_cloud else (workers or max(1, os.cpu_count() or 1))
         n_workers = min(n_workers, len(to_evaluate))
+        used_workers = n_workers
 
         _emit(
             _msg(
@@ -325,30 +327,41 @@ def annotate_pgn_with_stockfish(
                 pct=0.75,
             )
         else:
-            with ProcessPoolExecutor(max_workers=n_workers) as pool:
-                futs = [
-                    pool.submit(_worker_eval_batch, (b, sf, stockfish_depth, stockfish_nodes))
-                    for b in batches
-                    if b
-                ]
-                for fut in as_completed(futs):
-                    res, pl = fut.result()
-                    done_batches += 1
+            try:
+                with ProcessPoolExecutor(max_workers=n_workers) as pool:
+                    futs = [
+                        pool.submit(_worker_eval_batch, (b, sf, stockfish_depth, stockfish_nodes))
+                        for b in batches
+                        if b
+                    ]
+                    for fut in as_completed(futs):
+                        res, pl = fut.result()
+                        done_batches += 1
+                        evaluated_plies += pl
+                        for gid, source, depth, pgn_txt, plies in res:
+                            evaluated_outputs[gid] = pgn_txt
+                            new_cache_rows.append((gid, source, depth, pgn_txt, plies, time.time()))
+                        pct = 0.45 + 0.30 * (done_batches / max(1, total_batches))
+                        _emit(
+                            _msg(
+                                lang,
+                                f"Stockfish değerlendirmesi sürüyor ({done_batches}/{total_batches} grup tamamlandı)...",
+                                f"Stockfish evaluation in progress ({done_batches}/{total_batches} batches done)...",
+                            ),
+                            verbose=False,
+                            progress_cb=progress_cb,
+                            pct=pct,
+                        )
+            except BrokenProcessPool:
+                # Bir worker öldüyse (ör. bellek yetersizliği) kalan maçlar tek süreçte bitirilir.
+                remaining = [item for item in to_evaluate if item[0] not in evaluated_outputs]
+                if remaining:
+                    used_workers = 1
+                    res, pl = _worker_eval_batch((remaining, sf, stockfish_depth, stockfish_nodes))
                     evaluated_plies += pl
                     for gid, source, depth, pgn_txt, plies in res:
                         evaluated_outputs[gid] = pgn_txt
                         new_cache_rows.append((gid, source, depth, pgn_txt, plies, time.time()))
-                    pct = 0.45 + 0.30 * (done_batches / max(1, total_batches))
-                    _emit(
-                        _msg(
-                            lang,
-                            f"Stockfish değerlendirmesi sürüyor ({done_batches}/{total_batches} grup tamamlandı)...",
-                            f"Stockfish evaluation in progress ({done_batches}/{total_batches} batches done)...",
-                        ),
-                        verbose=False,
-                        progress_cb=progress_cb,
-                        pct=pct,
-                    )
 
         if conn is not None and new_cache_rows:
             conn.executemany(
@@ -579,7 +592,7 @@ def fetch_from_chesscom_api(
     selected = list(reversed(archives[-months:]))
     for idx, url in enumerate(selected, start=1):
         pgn_url = f"{url}/pgn"
-        _emit(f"[CHESS.COM API] Downloading PGN: {pgn_url}", verbose=verbose)
+        _emit(f"[CHESS.COM API] Downloading archive: {url}", verbose=verbose)
         if progress_cb:
             progress_cb(
                 _msg(
@@ -590,15 +603,16 @@ def fetch_from_chesscom_api(
                 0.15 + 0.20 * (idx / max(1, len(selected))),
             )
         try:
-            r = _get_with_retry(pgn_url, headers=req_headers, timeout=30, attempts=3)
-            if r.text.strip():
-                raw_chunks.append(r.text)
-        except requests.exceptions.RequestException:
-            # Fallback to primary JSON monthly archive endpoint (contains embedded PGN per game)
-            rj = _get_with_retry(url, headers=req_headers, timeout=30, attempts=3)
+            # Birincil: JSON aylık arşiv (her oyunda gömülü PGN bulunur)
+            rj = _get_with_retry(url, headers=req_headers, timeout=25, attempts=4)
             pgns = [g.get("pgn", "") for g in rj.json().get("games", []) if g.get("pgn")]
             if pgns:
                 raw_chunks.append("\n\n".join(pgns))
+        except (requests.exceptions.RequestException, ValueError):
+            # Yedek: /pgn uç noktası
+            r = _get_with_retry(pgn_url, headers=req_headers, timeout=25, attempts=3)
+            if r.text.strip():
+                raw_chunks.append(r.text)
     api_fetch_sec = time.perf_counter() - t_api
 
     combined = "\n\n".join(raw_chunks)
