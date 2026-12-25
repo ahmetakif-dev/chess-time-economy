@@ -694,9 +694,19 @@ def _run_analysis(
         if pct is not None:
             progress_bar.progress(min(1.0, max(0.0, float(pct))))
 
+    import re
+
+    username = (username or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{2,32}", username):
+        raise RuntimeError(
+            "Geçersiz kullanıcı adı. Yalnızca harf, rakam, '_' veya '-' içeren 2–32 karakter girin."
+            if lang == "tr"
+            else "Invalid username. Use 2–32 characters containing only letters, digits, '_' or '-'."
+        )
+
     t_total = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="cte_streamlit_") as tmpdir:
-        pgn_path = os.path.join(tmpdir, f"{username}.pgn")
+        pgn_path = os.path.join(tmpdir, "games.pgn")
 
         t_fetch = time.perf_counter()
         if platform == "Lichess":

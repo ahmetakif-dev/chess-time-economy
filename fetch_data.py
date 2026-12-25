@@ -8,6 +8,7 @@ Optimizations:
 import argparse
 import io
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -24,7 +25,18 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 DEFAULT_USER_AGENT = "ChessTimeEconomy/1.0 (+https://github.com/ahmetakif-dev/chess-time-economy)"
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]{2,32}$")
 ProgressCallback = Callable[[str, float | None], None]
+
+
+def validate_username(username: str) -> str:
+    """Validate Lichess/Chess.com usernames to prevent path traversal or malformed API URLs."""
+    cleaned = (username or "").strip()
+    if not USERNAME_RE.fullmatch(cleaned):
+        raise ValueError(
+            "Invalid username format. Use 2-32 characters containing only letters, digits, '_' or '-'."
+        )
+    return cleaned
 
 
 def _emit(msg: str, verbose: bool = True, progress_cb: ProgressCallback | None = None, pct: float | None = None):
