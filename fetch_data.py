@@ -1,9 +1,11 @@
 """Lichess (Archive + Public API) and Chess.com (Public API PGN + Parallel Stockfish) hybrid data module.
 Optimizations:
   1. SQLite game_id cache (cache.sqlite) — already-evaluated games are not analyzed again.
-  2. Parallel Stockfish (ProcessPoolExecutor) — each worker spawns its own Stockfish process once.
-  3. Detailed timing profile (api_fetch_sec, cache_lookup_sec, stockfish_sec, cache_hits, cache_misses).
-  4. Optional quiet mode (verbose=False) and localized progress callback for GUI frontends (e.g. Streamlit).
+  2. SQLite FEN cache (fen_cache table, 4-field FEN) — shared openings & transpositions are evaluated once.
+  3. Forced-move (1 legal move) & decided-position (|cp| >= 900 or mate) shortcuts + per-move time cap.
+  4. Dynamic Stockfish Hash size (16 MB on cloud, 32-64 MB locally) & parallel ProcessPoolExecutor workers.
+  5. Detailed timing profile (api_fetch_sec, cache_lookup_sec, stockfish_sec, cache_hits, fen_cache_hits).
+  6. Optional quiet mode (verbose=False) and localized progress callback for GUI frontends (e.g. Streamlit).
 """
 import argparse
 import io
@@ -171,6 +173,34 @@ def extract_game_id(headers: chess.pgn.Headers, fallback_idx: int) -> tuple[str,
     return gid, source
 
 
+def _fen4(board: chess.Board) -> str:
+    """Return the first 4 FEN fields (pieces, turn, castling, en passant) as a transposition key."""
+    return " ".join(board.fen().split(" ")[:4])
+
+
+def _score_to_cp_mate(score: chess.engine.PovScore) -> tuple[int | None, int | None]:
+    white_score = score.white()
+    if white_score.is_mate():
+        return None, white_score.mate()
+    return white_score.score(), None
+
+
+def _cp_mate_to_score(cp: int | None, mate: int | None) -> chess.engine.PovScore:
+    if mate is not None:
+        return chess.engine.PovScore(chess.engine.Mate(int(mate)), chess.WHITE)
+    return chess.engine.PovScore(chess.engine.Cp(int(cp or 0)), chess.WHITE)
+
+
+def _is_decided_score(score: chess.engine.PovScore | None, cp_threshold: int = 900) -> bool:
+    if score is None:
+        return False
+    white_score = score.white()
+    if white_score.is_mate():
+        return True
+    cp = white_score.score()
+    return cp is not None and abs(cp) >= cp_threshold
+
+
 def init_cache_db(cache_path: str) -> sqlite3.Connection:
     os.makedirs(os.path.dirname(os.path.abspath(cache_path)), exist_ok=True)
     conn = sqlite3.connect(cache_path)
@@ -186,19 +216,90 @@ def init_cache_db(cache_path: str) -> sqlite3.Connection:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS fen_cache (
+            fen4 TEXT NOT NULL,
+            depth INTEGER NOT NULL,
+            cp INTEGER,
+            mate INTEGER,
+            PRIMARY KEY (fen4, depth)
+        )
+        """
+    )
     conn.commit()
     return conn
 
 
-def _worker_eval_batch(args: tuple[list[tuple[str, str, str]], str, int, int | None]):
+def _collect_missing_fens(items: list[tuple[str, str, str]]) -> list[str]:
+    """Collect unique 4-field FEN keys for plies that lack an [%eval] tag."""
+    seen: set[str] = set()
+    for _, _, raw_text in items:
+        game = chess.pgn.read_game(io.StringIO(raw_text))
+        if game is None:
+            continue
+        board = game.board()
+        for node in game.mainline():
+            board.push(node.move)
+            if node.eval() is None:
+                seen.add(_fen4(board))
+    return list(seen)
+
+
+def _lookup_fen_cache(conn: sqlite3.Connection, fen_keys: list[str], min_depth: int) -> dict[str, tuple[int | None, int | None]]:
+    """Query fen_cache in SQLite parameter-safe chunks and keep the deepest matching entry per FEN."""
+    hits: dict[str, tuple[int, int | None, int | None]] = {}
+    if not fen_keys:
+        return {}
+    chunk_size = 500
+    for i in range(0, len(fen_keys), chunk_size):
+        chunk = fen_keys[i : i + chunk_size]
+        q_marks = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"SELECT fen4, depth, cp, mate FROM fen_cache WHERE depth >= ? AND fen4 IN ({q_marks})",
+            [min_depth, *chunk],
+        ).fetchall()
+        for fen4, d, cp, mate in rows:
+            prev = hits.get(fen4)
+            if prev is None or d > prev[0]:
+                hits[fen4] = (d, cp, mate)
+    return {fen4: (cp, mate) for fen4, (_, cp, mate) in hits.items()}
+
+
+def _worker_eval_batch(
+    args: tuple[
+        list[tuple[str, str, str]],
+        str,
+        int,
+        int | None,
+        float | None,
+        int,
+        dict[str, tuple[int | None, int | None]],
+    ]
+):
     """Opens a single Stockfish instance in a separate process and evaluates a batch of games."""
-    items, sf_path, depth, nodes = args
+    items, sf_path, depth, nodes, move_time_limit, hash_mb, preloaded_fens = args
     results = []
+    new_fen_rows: list[tuple[str, int, int | None, int | None]] = []
     total_plies = 0
-    limit = chess.engine.Limit(nodes=nodes) if nodes else chess.engine.Limit(depth=depth)
+    fen_hits = 0
+    forced_skips = 0
+    decided_shallow = 0
+
+    local_fens = dict(preloaded_fens)
+    limit = (
+        chess.engine.Limit(nodes=nodes)
+        if nodes
+        else chess.engine.Limit(depth=depth, time=move_time_limit)
+    )
+    decided_limit = (
+        chess.engine.Limit(nodes=max(1000, nodes // 4))
+        if nodes
+        else chess.engine.Limit(depth=min(depth, 6), time=min(move_time_limit or 0.03, 0.03))
+    )
 
     with chess.engine.SimpleEngine.popen_uci(sf_path) as engine:
-        engine.configure({"Threads": 1, "Hash": 16})
+        engine.configure({"Threads": 1, "Hash": hash_mb})
         for gid, source, raw_text in items:
             game = chess.pgn.read_game(io.StringIO(raw_text))
             if game is None:
@@ -206,18 +307,52 @@ def _worker_eval_batch(args: tuple[list[tuple[str, str, str]], str, int, int | N
             nodes_list = list(game.mainline())
             board = game.board()
             evaluated = 0
+            prev_score: chess.engine.PovScore | None = None
+
             for node in nodes_list:
+                is_forced = board.legal_moves.count() == 1
                 board.push(node.move)
-                if node.eval() is None:
+                existing_eval = node.eval()
+
+                if existing_eval is not None:
+                    prev_score = existing_eval
+                    continue
+
+                if is_forced and prev_score is not None:
+                    node.set_eval(prev_score)
+                    forced_skips += 1
+                    continue
+
+                f_key = _fen4(board)
+                cached_fen = local_fens.get(f_key)
+                if cached_fen is not None:
+                    score = _cp_mate_to_score(*cached_fen)
+                    node.set_eval(score)
+                    prev_score = score
+                    fen_hits += 1
+                    continue
+
+                if _is_decided_score(prev_score):
+                    info = engine.analyse(board, decided_limit)
+                    decided_shallow += 1
+                else:
                     info = engine.analyse(board, limit)
-                    if "score" in info:
-                        node.set_eval(info["score"])
-                        evaluated += 1
+
+                if "score" in info:
+                    score = info["score"]
+                    node.set_eval(score)
+                    prev_score = score
+                    evaluated += 1
+                    cp, mate = _score_to_cp_mate(score)
+                    if not _is_decided_score(prev_score):
+                        local_fens[f_key] = (cp, mate)
+                        new_fen_rows.append((f_key, depth, cp, mate))
+
             total_plies += evaluated
             out_buf = io.StringIO()
             print(game, file=out_buf, end="\n\n")
             results.append((gid, source, depth, out_buf.getvalue(), evaluated))
-    return results, total_plies
+    return results, total_plies, new_fen_rows, fen_hits, forced_skips, decided_shallow
 
 
 def annotate_pgn_with_stockfish(
@@ -233,8 +368,9 @@ def annotate_pgn_with_stockfish(
     verbose: bool = True,
     progress_cb: ProgressCallback | None = None,
     lang: str = "en",
+    move_time_limit: float | None = 0.15,
 ) -> dict:
-    """Evaluates PGN text using an SQLite cache and parallel Stockfish workers.
+    """Evaluates PGN text using SQLite game + FEN caches and parallel Stockfish workers.
     Returns a dictionary containing detailed timing breakdown and cache statistics.
     """
     t_parse_start = time.perf_counter()
@@ -265,6 +401,7 @@ def annotate_pgn_with_stockfish(
     t_cache_start = time.perf_counter()
     cached_outputs: dict[str, str] = {}
     to_evaluate: list[tuple[str, str, str]] = []
+    preloaded_fens: dict[str, tuple[int | None, int | None]] = {}
     conn = init_cache_db(cache_path) if cache_path else None
 
     if conn is not None:
@@ -282,6 +419,10 @@ def annotate_pgn_with_stockfish(
         for gid, source, txt in candidates:
             if gid not in cached_outputs:
                 to_evaluate.append((gid, source, txt))
+
+        if to_evaluate:
+            missing_fens = _collect_missing_fens(to_evaluate)
+            preloaded_fens = _lookup_fen_cache(conn, missing_fens, stockfish_depth)
     else:
         to_evaluate = list(candidates)
     cache_lookup_sec = time.perf_counter() - t_cache_start
@@ -289,6 +430,9 @@ def annotate_pgn_with_stockfish(
     t_sf_start = time.perf_counter()
     evaluated_outputs: dict[str, str] = {}
     evaluated_plies = 0
+    fen_cache_hits = 0
+    forced_skips = 0
+    decided_shallow = 0
     used_workers = 0
 
     if to_evaluate:
@@ -305,6 +449,8 @@ def annotate_pgn_with_stockfish(
         n_workers = 1 if is_cloud else (workers or max(1, os.cpu_count() or 1))
         n_workers = min(n_workers, len(to_evaluate))
         used_workers = n_workers
+        hash_mb = 16 if is_cloud else (64 if stockfish_depth >= 12 else 32)
+        eff_time_limit = None if stockfish_nodes else move_time_limit
 
         _emit(
             _msg(
@@ -323,12 +469,19 @@ def annotate_pgn_with_stockfish(
             batches[i % n_workers].append(item)
 
         new_cache_rows = []
+        new_fen_rows: list[tuple[str, int, int | None, int | None]] = []
         done_batches = 0
         total_batches = sum(1 for b in batches if b)
 
         if n_workers == 1:
-            res, pl = _worker_eval_batch((batches[0], sf, stockfish_depth, stockfish_nodes))
+            res, pl, f_rows, f_hits, f_skips, d_sh = _worker_eval_batch(
+                (batches[0], sf, stockfish_depth, stockfish_nodes, eff_time_limit, hash_mb, preloaded_fens)
+            )
             evaluated_plies += pl
+            fen_cache_hits += f_hits
+            forced_skips += f_skips
+            decided_shallow += d_sh
+            new_fen_rows.extend(f_rows)
             for gid, source, depth, pgn_txt, plies in res:
                 evaluated_outputs[gid] = pgn_txt
                 new_cache_rows.append((gid, source, depth, pgn_txt, plies, time.time()))
@@ -342,14 +495,21 @@ def annotate_pgn_with_stockfish(
             try:
                 with ProcessPoolExecutor(max_workers=n_workers) as pool:
                     futs = [
-                        pool.submit(_worker_eval_batch, (b, sf, stockfish_depth, stockfish_nodes))
+                        pool.submit(
+                            _worker_eval_batch,
+                            (b, sf, stockfish_depth, stockfish_nodes, eff_time_limit, hash_mb, preloaded_fens),
+                        )
                         for b in batches
                         if b
                     ]
                     for fut in as_completed(futs):
-                        res, pl = fut.result()
+                        res, pl, f_rows, f_hits, f_skips, d_sh = fut.result()
                         done_batches += 1
                         evaluated_plies += pl
+                        fen_cache_hits += f_hits
+                        forced_skips += f_skips
+                        decided_shallow += d_sh
+                        new_fen_rows.extend(f_rows)
                         for gid, source, depth, pgn_txt, plies in res:
                             evaluated_outputs[gid] = pgn_txt
                             new_cache_rows.append((gid, source, depth, pgn_txt, plies, time.time()))
@@ -369,18 +529,31 @@ def annotate_pgn_with_stockfish(
                 remaining = [item for item in to_evaluate if item[0] not in evaluated_outputs]
                 if remaining:
                     used_workers = 1
-                    res, pl = _worker_eval_batch((remaining, sf, stockfish_depth, stockfish_nodes))
+                    res, pl, f_rows, f_hits, f_skips, d_sh = _worker_eval_batch(
+                        (remaining, sf, stockfish_depth, stockfish_nodes, eff_time_limit, 16, preloaded_fens)
+                    )
                     evaluated_plies += pl
+                    fen_cache_hits += f_hits
+                    forced_skips += f_skips
+                    decided_shallow += d_sh
+                    new_fen_rows.extend(f_rows)
                     for gid, source, depth, pgn_txt, plies in res:
                         evaluated_outputs[gid] = pgn_txt
                         new_cache_rows.append((gid, source, depth, pgn_txt, plies, time.time()))
 
-        if conn is not None and new_cache_rows:
-            conn.executemany(
-                "INSERT OR REPLACE INTO games_cache (game_id, source, depth, pgn_text, plies, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-                new_cache_rows,
-            )
-            conn.commit()
+        if conn is not None:
+            if new_cache_rows:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO games_cache (game_id, source, depth, pgn_text, plies, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    new_cache_rows,
+                )
+            if new_fen_rows:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO fen_cache (fen4, depth, cp, mate) VALUES (?, ?, ?, ?)",
+                    new_fen_rows,
+                )
+            if new_cache_rows or new_fen_rows:
+                conn.commit()
     stockfish_sec = time.perf_counter() - t_sf_start
 
     if conn is not None:
@@ -402,6 +575,9 @@ def annotate_pgn_with_stockfish(
         "cache_hits": len(cached_outputs),
         "cache_misses": len(to_evaluate),
         "evaluated_plies": evaluated_plies,
+        "fen_cache_hits": fen_cache_hits,
+        "forced_skips": forced_skips,
+        "decided_shallow": decided_shallow,
         "workers": used_workers,
         "parse_sec": round(parse_sec, 3),
         "cache_lookup_sec": round(cache_lookup_sec, 3),
@@ -569,6 +745,7 @@ def fetch_from_chesscom_api(
     verbose: bool = True,
     progress_cb: ProgressCallback | None = None,
     lang: str = "en",
+    move_time_limit: float | None = 0.15,
 ) -> dict:
     t_api = time.perf_counter()
     user_agent = build_user_agent(github_user)
@@ -649,11 +826,13 @@ def fetch_from_chesscom_api(
         verbose=verbose,
         progress_cb=progress_cb,
         lang=lang,
+        move_time_limit=move_time_limit,
     )
     stats["api_fetch_sec"] = round(api_fetch_sec, 3)
     _emit(
         f"[CHESS.COM API] Done: {stats['saved_games']} games | "
-        f"API {stats['api_fetch_sec']:.2f}s | Cache hits {stats['cache_hits']}/{stats['saved_games']} | "
+        f"API {stats['api_fetch_sec']:.2f}s | Game hits {stats['cache_hits']}/{stats['saved_games']} | "
+        f"FEN hits {stats['fen_cache_hits']} | Forced {stats['forced_skips']} | "
         f"Stockfish ({stats['workers']} workers) {stats['stockfish_sec']:.2f}s",
         verbose=verbose,
     )
@@ -668,8 +847,9 @@ def main():
     ap.add_argument("--chesscom-games", type=int, default=20)
     ap.add_argument("--sf-depth", type=int, default=10)
     ap.add_argument("--sf-nodes", type=int, default=None, help="Fixed node limit instead of depth (e.g., 25000)")
+    ap.add_argument("--sf-time", type=float, default=0.15, help="Per-move time cap in seconds when using depth (default 0.15)")
     ap.add_argument("--workers", type=int, default=None, help="Number of parallel Stockfish worker processes")
-    ap.add_argument("--cache", default="cache/cache.sqlite", help="SQLite game_id cache path")
+    ap.add_argument("--cache", default="cache/cache.sqlite", help="SQLite game_id + FEN cache path")
     ap.add_argument("--months", type=int, default=2)
     ap.add_argument("--archive-url", default=None)
     ap.add_argument("--target-games", type=int, default=3000)
@@ -698,6 +878,7 @@ def main():
             workers=args.workers,
             cache_path=args.cache,
             github_user=gh_user,
+            move_time_limit=args.sf_time,
         )
     elif args.source == "hybrid":
         fetch_from_archive_stream(
@@ -719,6 +900,7 @@ def main():
             cache_path=args.cache,
             append=True,
             github_user=gh_user,
+            move_time_limit=args.sf_time,
         )
     else:
         fetch_from_archive_stream(
