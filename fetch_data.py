@@ -627,12 +627,34 @@ def fetch_from_user_api(
             _msg(lang, f"Lichess oyunları indiriliyor ({username})...", f"Downloading Lichess games ({username})..."),
             0.20,
         )
-    with session.get(url, params=params, stream=True, timeout=60) as resp:
-        resp.raise_for_status()
-        with open(output_path, "wb") as out:
-            for chunk in resp.iter_content(chunk_size=65536):
-                if chunk:
-                    out.write(chunk)
+    for attempt in range(1, 3):
+        session = create_http_session({"User-Agent": user_agent, "Accept": "application/x-chess-pgn"})
+        try:
+            with session.get(url, params=params, stream=True, timeout=60) as resp:
+                if resp.status_code == 429 and attempt < 2:
+                    retry_after_raw = resp.headers.get("Retry-After", "").strip()
+                    wait_sec = 2.0
+                    if retry_after_raw.isdigit():
+                        wait_sec = min(10.0, max(1.0, float(retry_after_raw)))
+                    if progress_cb:
+                        progress_cb(
+                            _msg(
+                                lang,
+                                f"Lichess yoğunluk sınırı (429), {int(wait_sec)} sn sonra tekrar deneniyor...",
+                                f"Lichess rate limit (429), retrying in {int(wait_sec)}s...",
+                            ),
+                            0.25,
+                        )
+                    time.sleep(wait_sec)
+                    continue
+                resp.raise_for_status()
+                with open(output_path, "wb") as out:
+                    for chunk in resp.iter_content(chunk_size=65536):
+                        if chunk:
+                            out.write(chunk)
+                break
+        finally:
+            session.close()
     elapsed = time.perf_counter() - t0
     with open(output_path, "r", encoding="utf-8", errors="replace") as f:
         count = sum(1 for line in f if line.startswith("[Event "))

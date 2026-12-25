@@ -644,6 +644,12 @@ def _chesscom_semaphore() -> threading.Semaphore:
 
 
 @st.cache_resource
+def _lichess_semaphore() -> threading.Semaphore:
+    """Tüm oturumlar için ortak: yük testinde 429 vermeyen güvenli sınır (en fazla 2)."""
+    return threading.Semaphore(2)
+
+
+@st.cache_resource
 def _result_store() -> tuple[dict, threading.Lock]:
     return {}, threading.Lock()
 
@@ -719,17 +725,31 @@ def _run_analysis(
         t_fetch = time.perf_counter()
         if platform == "Lichess":
             perf_str = ",".join(perf_types) if perf_types else "bullet,blitz,rapid"
-            fetch_stats = fetch_from_user_api(
-                username=username,
-                max_games=target_games,
-                output_path=pgn_path,
-                perf_types=perf_str,
-                analysed_only=analysed_only,
-                github_user=github_user or None,
-                verbose=False,
-                progress_cb=progress_cb,
-                lang=lang,
-            )
+            sem = _lichess_semaphore()
+            if not sem.acquire(blocking=False):
+                queue_msg = (
+                    "Önceki Lichess analizleri tamamlanıyor, sıraya alındınız..."
+                    if lang == "tr"
+                    else "Previous Lichess analyses are finishing, waiting in queue..."
+                )
+                progress_cb(queue_msg)
+                while not sem.acquire(timeout=2):
+                    progress_cb(queue_msg)
+                t_fetch = time.perf_counter()
+            try:
+                fetch_stats = fetch_from_user_api(
+                    username=username,
+                    max_games=target_games,
+                    output_path=pgn_path,
+                    perf_types=perf_str,
+                    analysed_only=analysed_only,
+                    github_user=github_user or None,
+                    verbose=False,
+                    progress_cb=progress_cb,
+                    lang=lang,
+                )
+            finally:
+                sem.release()
         else:
             sem = _chesscom_semaphore()
             # Kısa aralıklarla beklenir ki kullanıcı ayrılırsa Streamlit oturumu durdurabilsin
