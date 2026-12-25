@@ -117,8 +117,12 @@ TEXT = {
         "kpi_alloc": "Allocation Skill",
         "kpi_alloc_help": "{n} uygun oyunda pozitif skor, zor konumlara daha çok süre ayırdığınızı gösterir.",
         "kpi_threshold": "Baskı Eşiği",
-        "kpi_threshold_help": "Süre bunun altına indiğinde istatistiksel olarak anlamlı fazla hata artışı görülür.",
-        "no_threshold": "Eşik yok",
+        "kpi_threshold_help": "Düşük süreden başlayarak istatistiksel olarak anlamlı (+1 puan üzeri, %95 güven aralığı) fazla hata artışı görülen kesintisiz süre sınırıdır. Tek bir aralıktaki ani sıçrama veya az hamleli veri tek başına eşik sayılmaz.",
+        "no_threshold": "Anlamlı eşik yok",
+        "threshold_low_data": "Yetersiz veri",
+        "threshold_low_data_help": "Güvenilir bir baskı eşiği hesaplamak için her süre aralığında en az 25 oyun ve 150 hamle gerekir. Grafikteki sıçramalar az hamleli aralıklardan kaynaklanabilir.",
+        "t1_peak_note": "En yüksek fazla hata artışı **{label}** aralığında: gerçek **%{actual:.1f}** vs beklenen **%{expected:.1f}** ({excess:+.1f} puan, **{moves}** hamle).{warn}",
+        "t1_low_moves_warn": " Az hamle olduğu için oran dalgalanmaya açıktır.",
         "kpi_total_games": "Toplam Oyun",
         "kpi_total_moves": "Toplam Hamle",
         "kpi_flagged": "Öne Çıkan Hamle",
@@ -299,8 +303,12 @@ TEXT = {
         "kpi_alloc": "Allocation Skill",
         "kpi_alloc_help": "Across {n} qualifying games, a positive score means you spend more time on harder positions.",
         "kpi_threshold": "Pressure Threshold",
-        "kpi_threshold_help": "Below this clock level, excess blunders increase significantly.",
-        "no_threshold": "No threshold",
+        "kpi_threshold_help": "Contiguous clock boundary starting from low time where excess blunders stay statistically significant (> +1 pp, 95% CI). A single spiky bucket or small sample alone does not set a threshold.",
+        "no_threshold": "No sig. threshold",
+        "threshold_low_data": "Low data",
+        "threshold_low_data_help": "A reliable statistical threshold requires at least 25 games and 150 moves per clock bucket. Spikes on the chart may reflect small move counts.",
+        "t1_peak_note": "Largest excess-blunder jump is in **{label}**: actual **{actual:.1f}%** vs expected **{expected:.1f}%** ({excess:+.1f} pp, **{moves}** moves).{warn}",
+        "t1_low_moves_warn": " Small sample size makes this rate volatile.",
         "kpi_total_games": "Total Games",
         "kpi_total_moves": "Total Moves",
         "kpi_flagged": "Flagged Moves",
@@ -1020,13 +1028,21 @@ if not is_sample and not df_player.empty:
     avg_cpl = df_player["cpl"].mean()
     alloc_val = f"{data['alloc_score']:+.3f}" if data["alloc_score"] is not None else "—"
     valid_th = th["threshold_sec"].dropna() if (not th.empty and "threshold_sec" in th.columns) else pd.Series(dtype=float)
-    th_val = f"{int(valid_th.max())} {T['sec_unit']}" if not valid_th.empty else T["no_threshold"]
+    if not valid_th.empty:
+        th_val = f"{int(valid_th.max())} {T['sec_unit']}"
+        th_help = T["kpi_threshold_help"]
+    elif pt.empty:
+        th_val = T["threshold_low_data"]
+        th_help = T["threshold_low_data_help"]
+    else:
+        th_val = T["no_threshold"]
+        th_help = T["kpi_threshold_help"]
 
     k1.metric(T["kpi_games_moves"], f"{timings['games']} / {timings['moves']}")
     k2.metric(T["kpi_blunder"], f"{blunder_rate:.1f}%" if lang == "en" else f"%{blunder_rate:.1f}")
     k3.metric(T["kpi_cpl"], f"{avg_cpl:.0f}")
     k4.metric(T["kpi_alloc"], alloc_val, help=T["kpi_alloc_help"].format(n=data["alloc_games"]))
-    k5.metric(T["kpi_threshold"], th_val, help=T["kpi_threshold_help"])
+    k5.metric(T["kpi_threshold"], th_val, help=th_help)
 else:
     k1.metric(T["kpi_total_games"], f"{timings.get('games', '-')}")
     k2.metric(T["kpi_total_moves"], f"{timings.get('moves', '-')}")
@@ -1077,6 +1093,22 @@ with tab1:
             .properties(height=320)
         )
         st.altair_chart(c_line, use_container_width=True)
+
+        if "excess" in cs_plot.columns and not cs_plot.empty:
+            peak_row = cs_plot.loc[cs_plot["excess"].idxmax()]
+            if float(peak_row["excess"]) > 0:
+                peak_moves = int(peak_row["moves"])
+                warn_text = T["t1_low_moves_warn"] if peak_moves < 25 else ""
+                st.caption(
+                    T["t1_peak_note"].format(
+                        label=peak_row["clock_label"],
+                        actual=float(peak_row["raw_blunder"]) * 100.0,
+                        expected=float(peak_row["expected"]) * 100.0,
+                        excess=float(peak_row["excess"]) * 100.0,
+                        moves=peak_moves,
+                        warn=warn_text,
+                    )
+                )
 
         st.subheader(T["t1_excess_title"])
         ex_df = cs_plot.copy()
