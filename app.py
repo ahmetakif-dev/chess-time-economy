@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import math
 import os
+import pickle
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -623,6 +625,57 @@ def _load_sample_bundle() -> dict | None:
     }
 
 
+CACHE_TTL_SEC = 3600
+CACHE_MAX_ENTRIES = 10  # ücretsiz sunucuda belleği sınırlar
+
+
+@st.cache_resource
+def _chesscom_semaphore() -> threading.Semaphore:
+    """Tüm oturumlar için ortak: aynı anda en fazla 1 Chess.com analizi."""
+    return threading.Semaphore(1)
+
+
+@st.cache_resource
+def _result_store() -> tuple[dict, threading.Lock]:
+    return {}, threading.Lock()
+
+
+def _cache_get(key: tuple) -> dict | None:
+    store, lock = _result_store()
+    with lock:
+        for k in [k for k, (ts, _) in store.items() if time.time() - ts >= CACHE_TTL_SEC]:
+            del store[k]
+        item = store.get(key)
+    # Her oturum kendi kopyasını alır
+    return pickle.loads(item[1]) if item else None
+
+
+def _cache_put(key: tuple, bundle: dict) -> None:
+    store, lock = _result_store()
+    blob = pickle.dumps(bundle)
+    with lock:
+        store.pop(key, None)
+        store[key] = (time.time(), blob)
+        while len(store) > CACHE_MAX_ENTRIES:
+            del store[next(iter(store))]
+
+
+def _run_analysis_cached(status_box, progress_bar, **params) -> dict:
+    """Aynı sorguyu 1 saat boyunca API ve Stockfish'e gitmeden döndürür. Hatalar önbelleğe alınmaz."""
+    key = (lang,) + tuple(
+        (name, tuple(sorted(value)) if isinstance(value, list) else
+         value.lower() if name == "username" else value)
+        for name, value in sorted(params.items())
+    )
+    bundle = _cache_get(key)
+    if bundle is None:
+        bundle = _run_analysis(status_box=status_box, progress_bar=progress_bar, **params)
+        _cache_put(key, bundle)
+    else:
+        progress_bar.progress(1.0)
+    return bundle
+
+
 def _run_analysis(
     platform: str,
     username: str,
@@ -660,19 +713,34 @@ def _run_analysis(
                 lang=lang,
             )
         else:
-            fetch_stats = fetch_from_chesscom_api(
-                username=username,
-                max_games=target_games,
-                output_path=pgn_path,
-                months=months,
-                stockfish_depth=sf_depth,
-                workers=workers,
-                cache_path=str(CACHE_DB_PATH),
-                github_user=github_user or None,
-                verbose=False,
-                progress_cb=progress_cb,
-                lang=lang,
-            )
+            sem = _chesscom_semaphore()
+            # Kısa aralıklarla beklenir ki kullanıcı ayrılırsa Streamlit oturumu durdurabilsin
+            if not sem.acquire(blocking=False):
+                queue_msg = (
+                    "Önceki Chess.com analizi tamamlanıyor, sıraya alındınız..."
+                    if lang == "tr"
+                    else "Previous Chess.com analysis is finishing, waiting in queue..."
+                )
+                progress_cb(queue_msg)
+                while not sem.acquire(timeout=2):
+                    progress_cb(queue_msg)
+                t_fetch = time.perf_counter()  # sırada bekleme indirme süresine sayılmaz
+            try:
+                fetch_stats = fetch_from_chesscom_api(
+                    username=username,
+                    max_games=target_games,
+                    output_path=pgn_path,
+                    months=months,
+                    stockfish_depth=sf_depth,
+                    workers=workers,
+                    cache_path=str(CACHE_DB_PATH),
+                    github_user=github_user or None,
+                    verbose=False,
+                    progress_cb=progress_cb,
+                    lang=lang,
+                )
+            finally:
+                sem.release()
         fetch_total_sec = round(time.perf_counter() - t_fetch, 3)
 
         if fetch_stats.get("saved_games", 0) == 0:
@@ -848,7 +916,7 @@ if analyze_clicked:
         progress_bar = st.progress(0.05)
         with st.status(T["status_start"], expanded=True) as status_box:
             try:
-                bundle = _run_analysis(
+                bundle = _run_analysis_cached(
                     platform=platform,
                     username=username,
                     target_games=target_games,
