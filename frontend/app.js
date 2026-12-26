@@ -89,7 +89,9 @@ const I18N = {
     errChesscomEmpty: (u) => `"${u}" için Chess.com'da tamamlanmış oyun arşivi yok.`,
     statusSf: (n, sec) => `${n} Chess.com oyunu ${sec} sn'de indirildi. Stockfish + önbellek ile değerlendiriliyor...`,
     statusAnalyzing: (n, sec) => `${n} oyun ${sec} sn'de indirildi. Analiz ediliyor...`,
-    errApiDown: (n, url) => `Oyunlar indirildi (${n} oyun), ancak Python API (${url}) açık görünmüyor. PowerShell'de uvicorn komutunu başlatıp tekrar dene.`,
+    errApiDown: (n, url) => IS_LOCAL
+      ? `Oyunlar indirildi (${n} oyun), ancak Python API (${url}) a??k g?r?nm?yor. PowerShell'de uvicorn komutunu ba?lat?p tekrar dene.`
+      : `Oyunlar indirildi (${n} oyun), ancak analiz sunucusuna ula??lamad? veya zaman a??m?na u?rad?. Daha az oyun se?ip tekrar dene.`,
     errAnalyze: (d) => `Analiz hatası: ${d}`,
     doneSf: (g, m, fs, sf, ch, fh, ts) =>
       Number(sf) > 0
@@ -195,7 +197,9 @@ const I18N = {
     errChesscomEmpty: (u) => `No completed game archives found for "${u}" on Chess.com.`,
     statusSf: (n, sec) => `Downloaded ${n} Chess.com games in ${sec}s. Evaluating with Stockfish + cache...`,
     statusAnalyzing: (n, sec) => `Downloaded ${n} games in ${sec}s. Running analysis...`,
-    errApiDown: (n, url) => `Downloaded ${n} games, but the Python API (${url}) is not reachable. Start uvicorn and retry.`,
+    errApiDown: (n, url) => IS_LOCAL
+      ? `Downloaded ${n} games, but the Python API (${url}) is not reachable. Start uvicorn and retry.`
+      : `Downloaded ${n} games, but the analysis server did not respond or timed out. Try fewer games and retry.`,
     errAnalyze: (d) => `Analysis error: ${d}`,
     doneSf: (g, m, fs, sf, ch, fh, ts) =>
       Number(sf) > 0

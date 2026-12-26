@@ -128,11 +128,14 @@ def analyze(req: AnalyzeRequest, request: Request):
             if not _stockfish_lock.acquire(blocking=True):
                 raise HTTPException(status_code=503, detail="Stockfish şu anda meşgul, lütfen birkaç saniye sonra tekrar deneyin.")
             try:
+                is_render = os.getenv("RENDER") == "true" or os.getenv("LOW_MEMORY_MODE") == "true"
                 sf_res = annotate_pgn_with_stockfish(
                     raw_pgn_text=req.pgn,
                     output_path=pgn_path,
                     max_games=req.max_games,
-                    stockfish_depth=req.stockfish_depth,
+                    stockfish_depth=min(req.stockfish_depth, 8) if is_render else req.stockfish_depth,
+                    workers=1 if is_render else None,
+                    move_time_limit=0.08 if is_render else 0.15,
                     cache_path=str(CACHE_DB_PATH),
                     verbose=False,
                     lang="tr",

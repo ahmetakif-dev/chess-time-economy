@@ -445,11 +445,11 @@ def annotate_pgn_with_stockfish(
                     "Stockfish not found. Install Stockfish to evaluate Chess.com games or games missing [%eval] tags.",
                 )
             )
-        is_cloud = os.path.exists("/mount/src") or os.getenv("STREAMLIT_SHARING_MODE") == "true"
+        is_cloud = os.path.exists("/mount/src") or os.getenv("STREAMLIT_SHARING_MODE") == "true" or os.getenv("RENDER") == "true" or os.getenv("LOW_MEMORY_MODE") == "true"
         n_workers = 1 if is_cloud else (workers or max(1, os.cpu_count() or 1))
         n_workers = min(n_workers, len(to_evaluate))
         used_workers = n_workers
-        hash_mb = 16 if is_cloud else (64 if stockfish_depth >= 12 else 32)
+        hash_mb = 8 if is_cloud else (64 if stockfish_depth >= 12 else 32)
         eff_time_limit = None if stockfish_nodes else move_time_limit
 
         _emit(
