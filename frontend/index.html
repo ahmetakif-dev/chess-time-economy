@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Satranç Zaman Ekonomisi</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main class="container">
+    <header>
+      <div class="header-top">
+        <h1 id="page-title">Satranç Zaman Ekonomisi</h1>
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang="tr">TR</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+      </div>
+      <p id="page-subtitle" class="subtitle">Kullanıcı adını girerek zaman baskısı altında nerede hata yaptığını ve hangi hamlelerde gereksiz süre harcadığını keşfet.</p>
+    </header>
+
+    <section class="card">
+      <form id="analyze-form" class="form-grid">
+        <div class="platform-field">
+          <span id="lbl-platform" class="field-label">Platform</span>
+          <input id="platform" type="hidden" value="lichess" />
+          <div class="platform-toggle" data-active="lichess" role="group" aria-label="Platform seçimi">
+            <span class="platform-slider-thumb" aria-hidden="true"></span>
+            <button type="button" class="platform-opt active" data-value="lichess">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 20H6l1-4c1.2-2.2 1.2-4.6 0-6.2C6 8.3 7.3 5 11.2 4.2L12 3l1.6 1.7c2.4.7 4.4 2.7 4.4 5.8 0 2-.9 3.6-2.4 4.5L18 20Z"/>
+                <path d="M11 8.5h.01"/>
+              </svg>
+              <span>Lichess</span>
+            </button>
+            <button type="button" class="platform-opt" data-value="chesscom">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+                <circle cx="12" cy="5.5" r="3"/>
+                <path d="M8.5 10.5c0-1.1.9-2 2-2h3c1.1 0 2 .9 2 2 0 .7-.4 1.3-.9 1.7L16 17H8l1.4-4.8c-.5-.4-.9-1-.9-1.7ZM6 19.5c0-.8.7-1.5 1.5-1.5h9c.8 0 1.5.7 1.5 1.5V21H6v-1.5Z"/>
+              </svg>
+              <span>Chess.com</span>
+            </button>
+          </div>
+        </div>
+
+        <label>
+          <span id="lbl-username">Kullanıcı Adı</span>
+          <input id="username" type="text" placeholder="Örn: TheButcher001" required minlength="2" maxlength="32" />
+        </label>
+
+        <label class="slider-label">
+          <span><span id="lbl-games">Oyun Sayısı</span> <strong id="max-games-value">40</strong></span>
+          <input id="max-games" type="range" value="40" min="40" max="150" step="5" />
+        </label>
+
+        <button id="submit-btn" type="submit">Analiz Et</button>
+      </form>
+      <div id="loading-bar" class="loading-bar hidden" aria-hidden="true">
+        <span class="spinner"></span>
+        <span class="loading-track"><span class="loading-shimmer"></span></span>
+      </div>
+      <p id="status" class="status" aria-live="polite"></p>
+    </section>
+
+    <section id="results" class="hidden">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span id="kpi-lbl-games" class="kpi-label">Oyun / Hamle</span>
+          <strong id="kpi-games-moves">—</strong>
+        </div>
+        <div class="kpi-card">
+          <span id="kpi-lbl-blunder" class="kpi-label">Blunder Oranı</span>
+          <strong id="kpi-blunder">—</strong>
+        </div>
+        <div class="kpi-card">
+          <span id="kpi-lbl-cpl" class="kpi-label">Ortalama Hata Payı</span>
+          <strong id="kpi-cpl">—</strong>
+          <small id="kpi-cpl-note" class="kpi-note">CPL · 100 ≈ 1 piyon kayıp; düşük olan daha iyidir.</small>
+        </div>
+        <div class="kpi-card">
+          <span id="kpi-lbl-alloc" class="kpi-label">Allocation Skill</span>
+          <strong id="kpi-alloc">—</strong>
+          <small id="kpi-alloc-note" class="kpi-note"></small>
+        </div>
+        <div class="kpi-card">
+          <span id="kpi-lbl-risk" class="kpi-label">En Riskli Aralık</span>
+          <strong id="kpi-threshold">—</strong>
+          <small id="kpi-threshold-note" class="kpi-note">Beklenenden en fazla hata yapılan süre aralığı.</small>
+        </div>
+      </div>
+
+      <nav class="tabs" role="tablist">
+        <button id="tab-btn-pressure" type="button" class="tab-btn active" data-tab="tab-pressure">Zaman Baskısı</button>
+        <button id="tab-btn-critical" type="button" class="tab-btn" data-tab="tab-critical">Kritik Hamleler</button>
+        <button id="tab-btn-breakdown" type="button" class="tab-btn" data-tab="tab-breakdown">Hata &amp; Süre Dağılımı</button>
+      </nav>
+
+      <div id="tab-pressure" class="tab-panel active">
+        <div id="chart-card" class="card hidden">
+          <h2 id="title-pressure-chart">Kalan Süreye Göre Gerçek ve Beklenen Blunder Oranı</h2>
+          <div class="chart-wrap">
+            <canvas id="pressure-chart"></canvas>
+          </div>
+          <p id="peak-note" class="peak-note"></p>
+        </div>
+
+        <div id="excess-card" class="card hidden">
+          <h2 id="title-excess-chart">Fazla Blunder Oranı (Gerçek − Beklenen)</h2>
+          <div class="chart-wrap chart-wrap-sm">
+            <canvas id="excess-chart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div id="tab-critical" class="tab-panel">
+        <div class="card">
+          <h2 id="title-rushed">Zor Konumda Acele Edilenler</h2>
+          <p id="desc-rushed" class="panel-desc">Zamanı varken zor bir konumda hızlı oynanıp blunder yapılan en yüksek kayıplı hamleler.</p>
+          <div class="table-wrap">
+            <table id="rushed-table">
+              <thead>
+                <tr>
+                  <th class="th-move">Hamle</th>
+                  <th class="th-spent">Harcanan</th>
+                  <th class="th-diff">Zorluk</th>
+                  <th class="th-game">Oyun</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p id="rushed-empty" class="empty-note hidden">Bu kategoride öne çıkan hamle bulunmadı.</p>
+        </div>
+
+        <div class="card">
+          <h2 id="title-overthink">Kolay Konumda Fazla Düşünülenler</h2>
+          <p id="desc-overthink" class="panel-desc">Zorluk modelinin kolay gördüğü konumlarda en çok süre harcanan hamleler.</p>
+          <div class="table-wrap">
+            <table id="overthink-table">
+              <thead>
+                <tr>
+                  <th class="th-move">Hamle</th>
+                  <th class="th-spent">Harcanan</th>
+                  <th class="th-diff">Zorluk</th>
+                  <th class="th-game">Oyun</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p id="overthink-empty" class="empty-note hidden">Bu kategoride öne çıkan hamle bulunmadı.</p>
+        </div>
+      </div>
+
+      <div id="tab-breakdown" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <h2 id="title-error-chart">Hata Kategorisi Dağılımı</h2>
+            <div class="chart-wrap chart-wrap-sm">
+              <canvas id="error-chart"></canvas>
+            </div>
+          </div>
+          <div class="card">
+            <h2 id="title-phase-chart">Oyun Aşamasına Göre Ortalama Hata Payı</h2>
+            <p id="desc-phase-chart" class="panel-desc">Hamle başına ortalama kayıp (CPL); 100 ≈ 1 piyon kayıp, düşük değer daha iyidir.</p>
+            <div class="chart-wrap chart-wrap-sm">
+              <canvas id="phase-chart"></canvas>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <details class="card pgn-details">
+        <summary id="lbl-pgn-preview">Alınan PGN Önizlemesi</summary>
+        <pre id="pgn-preview"></pre>
+      </details>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p id="footer-disclaimer">Bu araç resmi değildir; Lichess veya Chess.com ile bağlantılı değildir. Tüm oyunlar kendi tarayıcından indirilir.</p>
+    <a href="https://github.com/ahmetakif-dev/chess-time-economy" target="_blank" rel="noopener noreferrer">GitHub · chess-time-economy</a>
+  </footer>
+</body>
+</html>

@@ -22,10 +22,10 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest
+          pip install -r requirements.txt pytest fastapi httpx
 
       - name: Syntax check
-        run: python -m py_compile app.py fetch_data.py time_economy.py
+        run: python -m py_compile app.py fetch_data.py time_economy.py api/main.py
 
       - name: Run smoke tests
         run: python -m pytest -q

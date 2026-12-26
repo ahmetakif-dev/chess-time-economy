@@ -89,3 +89,25 @@ def test_pretrained_model_loads_and_predicts():
     assert len(pred) == 1
     assert 0.0 <= float(pred[0]) <= 1.0
     assert meta.get("features") == FEATURES
+
+
+def test_api_health_and_validation():
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+    import api.main as api_main
+
+    client = TestClient(api_main.app)
+    r = client.get("/health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body.get("status") == "ok"
+    assert body.get("model_exists") is True
+
+    # Invalid username should be rejected with 400
+    bad_user = client.post("/analyze", json={"username": "../bad", "pgn": SAMPLE_PGN})
+    assert bad_user.status_code == 400
+
+    # Oversized PGN payload should be rejected with 413
+    huge = client.post("/analyze", json={"username": "PlayerOne", "pgn": "x" * (api_main.MAX_PGN_CHARS + 10)})
+    assert huge.status_code == 413
