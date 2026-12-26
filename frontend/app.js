@@ -2,7 +2,7 @@ const USERNAME_RE = /^[A-Za-z0-9_-]{2,32}$/;
 const IS_LOCAL =
   window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
 // Canlıya alırken Backend /analyze adresini PROD_API_URL içine yaz veya HTML'den window.CTE_API_URL olarak ver.
-const PROD_API_URL = window.CTE_API_URL || "";
+const PROD_API_URL = window.CTE_API_URL || "https://chess-time-economy-api.onrender.com/analyze";
 const API_URL = IS_LOCAL
   ? `${window.location.protocol}//${window.location.hostname}:8001/analyze`
   : PROD_API_URL || `${window.location.origin}/analyze`;
