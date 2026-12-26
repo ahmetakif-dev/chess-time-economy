@@ -1,7 +1,12 @@
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    HOME=/home/user \
+    PATH=/home/user/.local/bin:$PATH
+
+# Hugging Face Spaces runs containers as non-root UID 1000
+RUN useradd -m -u 1000 user
 
 WORKDIR /app
 
@@ -15,10 +20,14 @@ COPY api/requirements.txt ./api/requirements.txt
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r api/requirements.txt
 
-COPY api/main.py ./api/main.py
-COPY fetch_data.py time_economy.py ./
-COPY cache/difficulty_model.txt* ./cache/
+COPY --chown=user:user api/main.py ./api/main.py
+COPY --chown=user:user fetch_data.py time_economy.py ./
+COPY --chown=user:user cache/difficulty_model.txt* ./cache/
 
-EXPOSE 8001
+RUN mkdir -p /app/cache && chown -R user:user /app
 
-CMD ["sh", "-c", "uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-8001}"]
+USER user
+
+EXPOSE 7860
+
+CMD ["sh", "-c", "uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-7860}"]

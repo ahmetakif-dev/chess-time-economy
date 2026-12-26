@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: chess-time-economy-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: RATE_LIMIT_MAX_REQ
+        value: "12"
+      - key: RATE_LIMIT_WINDOW_SEC
+        value: "60"
