@@ -6,10 +6,12 @@ Difficulty-adjusted time pressure, time allocation (**Allocation Skill**), and b
 > **API Health:** https://chess-time-economy-api.onrender.com/health
 > **How It Works:** Games are fetched directly in your browser (using your own IP to avoid shared-IP `429` rate limits) and sent to the FastAPI engine for difficulty-adjusted analysis. Chess.com PGNs are evaluated on the fly using **Stockfish** with SQLite game + FEN caching. *(The legacy Streamlit app `app.py` is kept as backup.)*
 
-![Live Interface Overview](sample_outputs/ui_overview.jpg)
-![Time Pressure Curve](sample_outputs/ui_pressure.jpg)
-![Critical Moves with Figurine Notation](sample_outputs/ui_critical_moves.jpg)
-![Error and Game Phase Breakdown](sample_outputs/ui_breakdown.jpg)
+<img width="512" height="253" alt="image" src="https://github.com/user-attachments/assets/adfcb794-3cda-4e9f-b496-98222a6b30a5" />
+<img width="512" height="253" alt="image" src="https://github.com/user-attachments/assets/87c4d914-e2ba-4a8a-b597-fe03063169fd" />
+<img width="512" height="253" alt="image" src="https://github.com/user-attachments/assets/86e15f2e-202c-4639-bc6e-189e45257aec" />
+<img width="512" height="253" alt="image" src="https://github.com/user-attachments/assets/f9f841e7-cbdd-4f87-b6d7-9f46db00acd9" />
+
+
 
 ## Features & UX
 
