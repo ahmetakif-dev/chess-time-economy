@@ -157,7 +157,10 @@ def analyze(req: AnalyzeRequest, request: Request):
 
         df = parse(pgn_path)
         if df.empty:
-            raise HTTPException(status_code=422, detail="No valid moves with [%clk] and [%eval] tags found.")
+            raise HTTPException(
+                status_code=422,
+                detail="No valid games with both clock and evaluation data found. Please verify the selected platform and username.",
+            )
 
         df, metrics, _ = predict_with_saved_model(df, str(MODEL_PATH))
         df_player = df[df["player"].str.lower() == username.lower()].copy()

@@ -81,12 +81,14 @@ const I18N = {
     statusFetching: (p) => `${p === "lichess" ? "Lichess" : "Chess.com"} oyunları tarayıcından indiriliyor...`,
     statusMonth: (m) => `Chess.com arşivi okunuyor (${m}. ay)...`,
     errNoGames: "Uygun (süre bilgisi içeren) oyun bulunamadı.",
-    errLichess404: (u) => `Lichess'te "${u}" kullanıcısı bulunamadı.`,
+    errLichess404: (u) => `Lichess'te "${u}" kullanıcısı bulunamadı. Chess.com hesabı arıyorsan platform seçicisini kontrol et.`,
     errLichess429: "Lichess anlık hız sınırı döndü, birkaç saniye sonra tekrar dene.",
     errLichessHttp: (s) => `Lichess API hatası (HTTP ${s}).`,
-    errChesscom404: (u) => `Chess.com'da "${u}" kullanıcısı bulunamadı (yazımı kontrol et).`,
+    errChesscom404: (u) => `Chess.com'da "${u}" kullanıcısı bulunamadı. Lichess hesabı arıyorsan platform seçicisini kontrol et.`,
     errChesscomHttp: (s) => `Chess.com arşiv hatası (HTTP ${s}).`,
     errChesscomEmpty: (u) => `"${u}" için Chess.com'da tamamlanmış oyun arşivi yok.`,
+    errNoValidMoves: (u, p) =>
+      `"${u}" için ${p} üzerinde saat ve değerlendirme verisi içeren uygun oyun bulunamadı. Platform seçimini (Lichess / Chess.com) ve kullanıcı adını kontrol et.`,
     statusSf: (n, sec) => `${n} Chess.com oyunu ${sec} sn'de indirildi. Stockfish + önbellek ile değerlendiriliyor...`,
     statusAnalyzing: (n, sec) => `${n} oyun ${sec} sn'de indirildi. Analiz ediliyor...`,
     errApiDown: (n, url) => IS_LOCAL
@@ -204,12 +206,14 @@ const I18N = {
     statusFetching: (p) => `Downloading ${p === "lichess" ? "Lichess" : "Chess.com"} games in your browser...`,
     statusMonth: (m) => `Reading Chess.com archive (month ${m})...`,
     errNoGames: "No valid games with clock tags found.",
-    errLichess404: (u) => `Lichess user "${u}" not found.`,
+    errLichess404: (u) => `Lichess user "${u}" not found. Check the platform toggle if this is a Chess.com handle.`,
     errLichess429: "Lichess rate limit hit briefly; please retry in a few seconds.",
     errLichessHttp: (s) => `Lichess API error (HTTP ${s}).`,
-    errChesscom404: (u) => `Chess.com user "${u}" not found (check spelling).`,
+    errChesscom404: (u) => `Chess.com user "${u}" not found. Check the platform toggle if this is a Lichess handle.`,
     errChesscomHttp: (s) => `Chess.com archive error (HTTP ${s}).`,
     errChesscomEmpty: (u) => `No completed game archives found for "${u}" on Chess.com.`,
+    errNoValidMoves: (u, p) =>
+      `No valid games with both clock and evaluation data were found for "${u}" on ${p}. Double-check the selected platform (Lichess / Chess.com) and username.`,
     statusSf: (n, sec) => `Downloaded ${n} Chess.com games in ${sec}s. Evaluating with Stockfish + cache...`,
     statusAnalyzing: (n, sec) => `Downloaded ${n} games in ${sec}s. Running analysis...`,
     errApiDown: (n, url) => IS_LOCAL
@@ -989,7 +993,12 @@ form.addEventListener("submit", async (e) => {
 
     const payload = await apiResp.json();
     if (!apiResp.ok) {
-      throw new Error(t.errAnalyze(payload?.detail || `HTTP ${apiResp.status}`));
+      const detail = String(payload?.detail || "");
+      if (apiResp.status === 422 || /No valid (moves|games)/i.test(detail)) {
+        const pName = platform === "chesscom" ? "Chess.com" : "Lichess";
+        throw new Error(t.errNoValidMoves(username, pName));
+      }
+      throw new Error(t.errAnalyze(detail || `HTTP ${apiResp.status}`));
     }
 
     const totalSec = ((performance.now() - t0) / 1000).toFixed(2);
