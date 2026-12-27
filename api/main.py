@@ -123,7 +123,7 @@ def analyze(req: AnalyzeRequest, request: Request):
     with tempfile.TemporaryDirectory(prefix="cte_api_") as tmpdir:
         pgn_path = os.path.join(tmpdir, "games.pgn")
 
-        needs_stockfish = req.platform.lower() == "chesscom" or "[%eval " not in req.pgn
+        needs_stockfish = "[%eval " not in req.pgn
         if needs_stockfish:
             if not _stockfish_lock.acquire(blocking=True):
                 raise HTTPException(status_code=503, detail="Stockfish şu anda meşgul, lütfen birkaç saniye sonra tekrar deneyin.")

@@ -6,6 +6,7 @@
   <title>Satranç Zaman Ekonomisi</title>
   <link rel="stylesheet" href="style.css" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
+  <script src="wasm_eval.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -59,7 +60,10 @@
       </form>
       <div id="loading-bar" class="loading-bar hidden" aria-hidden="true">
         <span class="spinner"></span>
-        <span class="loading-track"><span class="loading-shimmer"></span></span>
+        <span class="loading-track">
+          <span id="loading-shimmer" class="loading-shimmer"></span>
+          <span id="loading-progress" class="loading-progress hidden"></span>
+        </span>
       </div>
       <p id="status" class="status" aria-live="polite"></p>
     </section>

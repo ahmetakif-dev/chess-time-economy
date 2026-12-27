@@ -93,6 +93,9 @@ const I18N = {
       ? `Oyunlar indirildi (${n} oyun), ancak Python API (${url}) açık görünmüyor. PowerShell'de uvicorn komutunu başlatıp tekrar dene.`
       : `Oyunlar indirildi (${n} oyun), ancak analiz sunucusuna ulaşılamadı veya zaman aşımına uğradı. Daha az oyun seçip tekrar dene.`,
     errAnalyze: (d) => `Analiz hatası: ${d}`,
+    statusWasm: (done, total, pct, w) => `Stockfish (tarayıcı · ${w} işçi): ${done}/${total} pozisyon (%${pct})`,
+    doneWasm: (g, m, fs, sf, w, ts) =>
+      `Tamamlandı: ${g} oyun / ${m} hamle (${fs} sn indirme, ${Number(sf).toFixed(2)} sn tarayıcı Stockfish · ${w} işçi, ${ts} sn toplam).`,
     doneSf: (g, m, fs, sf, ch, fh, ts) =>
       Number(sf) > 0
         ? `Tamamlandı: ${g} oyun / ${m} hamle (${fs} sn indirme, ${Number(sf).toFixed(2)} sn Stockfish, ${ts} sn toplam).`
@@ -201,6 +204,9 @@ const I18N = {
       ? `Downloaded ${n} games, but the Python API (${url}) is not reachable. Start uvicorn and retry.`
       : `Downloaded ${n} games, but the analysis server did not respond or timed out. Try fewer games and retry.`,
     errAnalyze: (d) => `Analysis error: ${d}`,
+    statusWasm: (done, total, pct, w) => `In-browser Stockfish (${w} workers): ${done}/${total} positions (${pct}%)`,
+    doneWasm: (g, m, fs, sf, w, ts) =>
+      `Done: ${g} games / ${m} moves (${fs}s fetch, ${Number(sf).toFixed(2)}s browser Stockfish · ${w} workers, ${ts}s total).`,
     doneSf: (g, m, fs, sf, ch, fh, ts) =>
       Number(sf) > 0
         ? `Done: ${g} games / ${m} moves (${fs}s fetch, ${Number(sf).toFixed(2)}s Stockfish, ${ts}s total).`
@@ -237,6 +243,8 @@ const maxGamesEl = document.getElementById("max-games");
 const maxGamesValueEl = document.getElementById("max-games-value");
 const submitBtn = document.getElementById("submit-btn");
 const loadingBarEl = document.getElementById("loading-bar");
+const loadingShimmerEl = document.getElementById("loading-shimmer");
+const loadingProgressEl = document.getElementById("loading-progress");
 const statusEl = document.getElementById("status");
 const resultsEl = document.getElementById("results");
 const chartCardEl = document.getElementById("chart-card");
@@ -407,12 +415,29 @@ function updateLoadingPrefix(prefix) {
   setStatus(prefix ? `${prefix} · ${msgs[idx]}` : msgs[idx], false);
 }
 
+function setLoadingProgress(pct) {
+  if (loadingShimmerEl) loadingShimmerEl.classList.add("hidden");
+  if (loadingProgressEl) {
+    loadingProgressEl.classList.remove("hidden");
+    loadingProgressEl.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  }
+}
+
+function resetLoadingProgress() {
+  if (loadingProgressEl) {
+    loadingProgressEl.style.width = "0%";
+    loadingProgressEl.classList.add("hidden");
+  }
+  if (loadingShimmerEl) loadingShimmerEl.classList.remove("hidden");
+}
+
 function stopLoadingTicker() {
   if (loadingTicker) {
     clearInterval(loadingTicker);
     loadingTicker = null;
   }
   loadingPrefix = "";
+  resetLoadingProgress();
   if (loadingBarEl) loadingBarEl.classList.add("hidden");
 }
 
@@ -812,7 +837,9 @@ function renderAllFromPayload(payload, meta) {
 
   if (meta) {
     const sf = payload.stockfish_stats;
-    if (sf) {
+    if (meta.wasm) {
+      setStatus(t.doneWasm(payload.games, payload.moves, meta.fetchSec, meta.wasm.stockfishSec, meta.wasm.workers, meta.totalSec));
+    } else if (sf) {
       setStatus(t.doneSf(payload.games, payload.moves, meta.fetchSec, sf.stockfish_sec, sf.cache_hits, sf.fen_cache_hits, meta.totalSec));
     } else {
       setStatus(t.doneLichess(payload.games, payload.moves, meta.fetchSec, meta.totalSec));
@@ -870,8 +897,30 @@ form.addEventListener("submit", async (e) => {
     resetKpis(gameCount);
     resultsEl.classList.remove("hidden");
 
+    let pgnToSend = pgn;
+    let wasmMeta = null;
+
+    if (platform === "chesscom" && typeof window.evaluateChessComWithWasm === "function") {
+      startLoadingTicker(t.statusSf(gameCount, fetchSec));
+      const wasmRes = await window.evaluateChessComWithWasm(pgn, {
+        depth: 9,
+        moveTimeMs: 60,
+        onProgress: (done, total, pct, workers) => {
+          setLoadingProgress(pct);
+          updateLoadingPrefix(t.statusWasm(done, total, pct, workers));
+        },
+      });
+      if (wasmRes && wasmRes.pgn) {
+        pgnToSend = wasmRes.pgn;
+        wasmMeta = wasmRes;
+      }
+      resetLoadingProgress();
+    }
+
     startLoadingTicker(
-      platform === "chesscom" ? t.statusSf(gameCount, fetchSec) : t.statusAnalyzing(gameCount, fetchSec)
+      platform === "chesscom" && !wasmMeta
+        ? t.statusSf(gameCount, fetchSec)
+        : t.statusAnalyzing(gameCount, fetchSec)
     );
 
     let apiResp;
@@ -881,7 +930,7 @@ form.addEventListener("submit", async (e) => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           username,
-          pgn,
+          pgn: pgnToSend,
           platform,
           max_games: maxGames,
           stockfish_depth: 10,
@@ -898,7 +947,7 @@ form.addEventListener("submit", async (e) => {
 
     const totalSec = ((performance.now() - t0) / 1000).toFixed(2);
     lastPayload = payload;
-    lastMeta = { fetchSec, totalSec };
+    lastMeta = { fetchSec, totalSec, wasm: wasmMeta };
     stopLoadingTicker();
     renderAllFromPayload(payload, lastMeta);
   } catch (err) {
