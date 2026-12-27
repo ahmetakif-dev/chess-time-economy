@@ -90,12 +90,12 @@ const I18N = {
     statusSf: (n, sec) => `${n} Chess.com oyunu ${sec} sn'de indirildi. Stockfish + önbellek ile değerlendiriliyor...`,
     statusAnalyzing: (n, sec) => `${n} oyun ${sec} sn'de indirildi. Analiz ediliyor...`,
     errApiDown: (n, url) => IS_LOCAL
-      ? `Oyunlar indirildi (${n} oyun), ancak Python API (${url}) a??k g?r?nm?yor. PowerShell'de uvicorn komutunu ba?lat?p tekrar dene.`
-      : `Oyunlar indirildi (${n} oyun), ancak analiz sunucusuna ula??lamad? veya zaman a??m?na u?rad?. Daha az oyun se?ip tekrar dene.`,
+      ? `Oyunlar indirildi (${n} oyun), ancak Python API (${url}) açık görünmüyor. PowerShell'de uvicorn komutunu başlatıp tekrar dene.`
+      : `Oyunlar indirildi (${n} oyun), ancak analiz sunucusuna ulaşılamadı veya zaman aşımına uğradı. Daha az oyun seçip tekrar dene.`,
     errAnalyze: (d) => `Analiz hatası: ${d}`,
     doneSf: (g, m, fs, sf, ch, fh, ts) =>
       Number(sf) > 0
-        ? `Tamamlandı: ${g} oyun / ${m} hamle (${fs} sn indirme, ${sf} sn Stockfish, ${ts} sn toplam).`
+        ? `Tamamlandı: ${g} oyun / ${m} hamle (${fs} sn indirme, ${Number(sf).toFixed(2)} sn Stockfish, ${ts} sn toplam).`
         : `Tamamlandı: ${g} oyun / ${m} hamle (${fs} sn indirme, ${ts} sn toplam).`,
     doneLichess: (g, m, fs, ts) =>
       `Tamamlandı: ${g} oyun / ${m} hamle (${fs} sn indirme, ${ts} sn toplam).`,
@@ -203,7 +203,7 @@ const I18N = {
     errAnalyze: (d) => `Analysis error: ${d}`,
     doneSf: (g, m, fs, sf, ch, fh, ts) =>
       Number(sf) > 0
-        ? `Done: ${g} games / ${m} moves (${fs}s fetch, ${sf}s Stockfish, ${ts}s total).`
+        ? `Done: ${g} games / ${m} moves (${fs}s fetch, ${Number(sf).toFixed(2)}s Stockfish, ${ts}s total).`
         : `Done: ${g} games / ${m} moves (${fs}s fetch, ${ts}s total).`,
     doneLichess: (g, m, fs, ts) =>
       `Done: ${g} games / ${m} moves (${fs}s fetch, ${ts}s total).`,

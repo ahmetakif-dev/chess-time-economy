@@ -1,11 +1,28 @@
 # Chess Time Economy
 
-Difficulty-adjusted time pressure, time allocation (**Allocation Skill**), and blunder analysis engine for **Lichess** and **Chess.com** games — available as a bilingual (**EN / TR**) **Streamlit** web app and CLI.
+Difficulty-adjusted time pressure, time allocation (**Allocation Skill**), and blunder analysis engine for **Lichess** and **Chess.com** games — powered by a **static HTML/CSS/JS frontend** (GitHub Pages) and a lightweight **FastAPI + Stockfish backend** (Docker), with full **EN / TR** support.
 
-> **Live Demo:** https://ahmetakif-dev.github.io/chess-time-economy/
-> **Quick Preview:** Works directly with any **Lichess** username; **Chess.com** games are evaluated on the fly using **Stockfish** via `packages.txt`.
+> **Live Frontend:** https://ahmetakif-dev.github.io/chess-time-economy/
+> **API Health:** https://chess-time-economy-api.onrender.com/health
+> **How It Works:** Games are fetched directly in your browser (using your own IP to avoid shared-IP `429` rate limits) and sent to the FastAPI engine for difficulty-adjusted analysis. Chess.com PGNs are evaluated on the fly using **Stockfish** with SQLite game + FEN caching. *(The legacy Streamlit app `app.py` is kept as backup.)*
 
-![Pipeline Input and Output Overview](sample_outputs/input_output_example.png)
+![Live Interface Overview](sample_outputs/ui_overview.jpg)
+![Time Pressure Curve](sample_outputs/ui_pressure.jpg)
+![Critical Moves with Figurine Notation](sample_outputs/ui_critical_moves.jpg)
+![Error and Game Phase Breakdown](sample_outputs/ui_breakdown.jpg)
+
+## Features & UX
+
+- **Bilingual UI (TR / EN):** Switch languages live from the header toggle (`localStorage` persisted) without re-fetching games or re-running Stockfish.
+- **Browser-Side PGN Fetching:** Lichess (`40–150` games) and Chess.com (`20–40` games) games download directly in the visitor's browser with custom gradient range sliders and an animated platform toggle.
+- **Figurine Algebraic Notation:** Critical move tables display language-neutral chess piece glyphs (`♔`, `♕`, `♖`, `♗`, `♘`, promotions `=♕`) with hover tooltips preserving the original SAN text.
+- **Live Loading Feedback:** Animated spinner, shimmer progress bar, and rotating chess-themed waiting messages in both Turkish and English.
+- **3 Focused Tabs & 5 KPI Cards:**
+  - **KPIs:** Games / Moves, Blunder Rate, Average Error Cost (`CPL`), Allocation Skill, and Riskiest Clock Range (matching the chart peak directly).
+  - **Time Pressure:** Actual vs. expected blunder rate curve and excess blunder bar chart.
+  - **Critical Moves:** Compact 4-column tables (*Move, Time Spent, Difficulty pill badge, Game link*) for rushed difficult positions and overthought easy positions.
+  - **Error & Time Breakdown:** Error category doughnut chart and average error cost by game phase.
+- **Hardened API (`api/main.py`):** Restricted CORS (`ALLOWED_ORIGINS`), 2 MB max PGN payload limit (`413`), thread-safe sliding-window per-IP rate limiting (`429`), and Stockfish concurrency control.
 
 ## Why This Exists
 
@@ -14,7 +31,7 @@ Standard chess site analyses tell you *that* you blundered, not *why*. This proj
 - **Excess Error** = `actual blunder rate − expected error from position difficulty` (separates real time trouble from objectively hard positions).
 - **Win-Probability Loss** instead of raw centipawn loss (losing 200 cp in a `+9` position is not equal to losing 200 cp in an equal game).
 - **Allocation Skill** = partial rank correlation between thinking time and position difficulty while holding remaining clock constant.
-- **Hybrid Lichess + Chess.com support** with automatic `[%eval]` annotation for Chess.com PGNs via parallel Stockfish.
+- **Hybrid Lichess + Chess.com support** with automatic `[%eval]` annotation for Chess.com PGNs via parallel Stockfish, 4-field FEN cache, and forced-move / decided-position shortcuts.
 
 ## Key Findings (8,000+ Real Lichess Games)
 
@@ -24,7 +41,6 @@ Standard chess site analyses tell you *that* you blundered, not *why*. This proj
 - **Opening breakout depth shifts with Elo:** First `≥ 8s` think moves from median move **7** (`<1500`) to move **9** (`1500–1900`) to move **11** (`1900+`).
 - **8,000 training games hit saturation:** On a fixed 2,800-game hold-out test set (`172,324` moves), `8k` (`ROC-AUC 0.8137`), `12k` (`0.8145`), and `16k` (`0.8145`) plateau within `0.0008` AUC (`Spearman r = 0.9960` between `8k` and `16k`).
 
-![Difficulty-Adjusted Time Pressure Curve](sample_outputs/pressure_curve.png)
 
 ## Engineering & Performance
 
@@ -41,63 +57,104 @@ Single-player analysis was optimized with **three lossless changes** (`0.0000%` 
 
 Total cache footprint is under **1 MB** (`cache/difficulty_model.txt`: `695 KB`, SQLite cache for 40 games: `208 KB`).
 
-![Runtime Breakdown](sample_outputs/runtime_breakdown.png)
 
 ## Project Structure
 
 ```text
 chess-time-economy/
-├── .streamlit/
-│   └── config.toml           # Clean light theme & quiet logging
-├── app.py                    # Bilingual (EN/TR) Streamlit web UI
-├── fetch_data.py             # Lichess & Chess.com fetcher, SQLite cache, parallel Stockfish
-├── time_economy.py           # Core analysis engine, model save/load, CLI profiler
-├── packages.txt              # Installs Stockfish automatically on Streamlit Cloud
-├── requirements.txt
-├── baslat.bat                # One-click Windows launcher (.venv setup + run)
+├── .github/workflows/
+│   ├── ci.yml                # Syntax checks (incl. api/main.py) + pytest smoke tests
+│   └── pages.yml             # Auto-deploys frontend/ to GitHub Pages
+├── api/
+│   ├── main.py               # FastAPI bridge (CORS, payload cap, rate limit, Stockfish lock)
+│   └── requirements.txt      # Lightweight backend dependencies
+├── frontend/
+│   ├── index.html            # Bilingual SPA layout, loading bar, footer
+│   ├── style.css             # Dark indigo glass UI, custom sliders, badges, animations
+│   └── app.js                # Browser PGN fetcher, Chart.js views, TR/EN, figurines, ticker
 ├── cache/
 │   ├── difficulty_model.txt           # Pre-trained LightGBM model (695 KB)
 │   └── difficulty_model.txt.meta.json # Model metrics and difficulty quantile thresholds
-└── sample_outputs/           # Pre-computed sample reports and README visuals
+├── tests/
+│   └── test_smoke.py         # Core engine + FastAPI /health & validation smoke tests
+├── sample_outputs/           # Pre-computed sample reports and README visuals
+├── fetch_data.py             # Lichess & Chess.com fetcher, SQLite game + FEN cache, Stockfish
+├── time_economy.py           # Core analysis engine, model save/load, CLI profiler
+├── Dockerfile                # Slim Python 3.11 + Stockfish + libgomp1 container for the API
+├── .dockerignore
+├── app.py                    # Legacy Streamlit UI (kept as backup)
+├── requirements.txt          # Full environment dependencies (incl. Streamlit)
+└── baslat.bat                # Legacy Windows launcher for Streamlit
 ```
 
 ## Quick Start
 
-### Streamlit Web App (Recommended)
+### Hybrid Web App (Recommended — Local)
+
+Start the FastAPI backend from the repo root:
 
 ```bash
-pip install -r requirements.txt
-streamlit run app.py
+pip install -r api/requirements.txt
+python -m uvicorn api.main:app --port 8001
 ```
 
-- **Windows one-click:** Double-click `baslat.bat` (creates `.venv` once, installs dependencies, opens the app in your browser).
-- **Chess.com note:** Requires a local **Stockfish** binary (`winget install Stockfish.Stockfish`, `brew install stockfish`, or `sudo apt-get install stockfish`). Lichess works out of the box.
-
-### CLI Usage
+In a second terminal, serve `frontend/`:
 
 ```bash
-# Single Lichess player
+cd frontend
+python -m http.server 8000
+```
+
+Open localhost port `8000` in your browser. On `localhost` / `127.0.0.1`, the frontend automatically targets `:8001/analyze`. For production hosting, set `PROD_API_URL` in `frontend/app.js` (or `window.CTE_API_URL` in HTML) and configure `ALLOWED_ORIGINS` on the backend.
+
+### Docker Backend (Production)
+
+```bash
+docker build -t chess-time-economy-api .
+docker run -p 8001:8001 -e ALLOWED_ORIGINS="<your-frontend-origin>" chess-time-economy-api
+```
+
+### Legacy Streamlit App & CLI
+
+```bash
+# Legacy Streamlit UI
+pip install -r requirements.txt
+streamlit run app.py
+
+# CLI — Single Lichess player
 python time_economy.py --source user --player TheButcher001 --target-games 100 \
   --model-path cache/difficulty_model.txt --output results_lichess
 
-# Single Chess.com player (requires Stockfish)
+# CLI — Single Chess.com player (requires Stockfish)
 python time_economy.py --source chesscom --player Hikaru --target-games 40 \
   --workers 4 --cache cache/cache.sqlite --model-path cache/difficulty_model.txt \
   --output results_hikaru
 ```
 
+- **Stockfish installation:** `winget install Stockfish.Stockfish` (Windows), `brew install stockfish` (macOS), or `sudo apt-get install stockfish` (Linux). Included automatically in the `Dockerfile`.
+
+## Tests & CI
+
+```bash
+python -m py_compile app.py fetch_data.py time_economy.py api/main.py
+python -m pytest -q
+```
+
+`tests/test_smoke.py` verifies `win_pct`/`eval_cp`, error categorization, `game_phase`, username validation, Chess.com PGN parsing, pre-trained LightGBM loading, and FastAPI `/health`, invalid username (`400`), and oversized PGN (`413`) checks (when `fastapi` and `httpx` are installed).
+
 ## Türkçe Özet
 
-Bu proje, Lichess ve Chess.com oyunlarındaki zaman baskısını pozisyon zorluğundan arındırarak ölçer. Standart motorlardan farklı olarak hatanın *zor pozisyondan* mı yoksa *saat baskısından* mı kaynaklandığını **fazla hata** metriğiyle ayırır, sürenin doğru yerlere harcanıp harcanmadığını **Zaman İsabeti** ile puanlar ve **TR/EN** Streamlit arayüzü üzerinden kişisel gelişim raporu sunar.
+Bu proje, Lichess ve Chess.com oyunlarındaki zaman baskısını pozisyon zorluğundan arındırarak ölçer. Yeni mimaride oyunlar **doğrudan tarayıcıdan** indirilir (ortak IP `429` sınırlarını aşmak için), analiz ve Chess.com için **Stockfish** değerlendirmesi ise **FastAPI + Docker** backend tarafında yapılır.
 
-- **Kurulum / Çalıştırma:** Windows'ta `baslat.bat` dosyasına çift tıklamak yeterlidir; diğer sistemlerde `pip install -r requirements.txt && streamlit run app.py`.
-- **Bulut notu:** Streamlit Community Cloud üzerinde `packages.txt` sayesinde Stockfish otomatik kurulur. Ücretsiz sunucu limitleri nedeniyle Chess.com analizlerinde maç sayısını **10–20** aralığında tutmak önerilir.
+- **Öne çıkanlar:** **TR/EN** canlı dil değişimi, taş sembollü notasyon (`♔`, `♕`, `♖`, `♗`, `♘`), esprili canlı bekleme mesajları, 5 özet KPI kartı, 3 sekmeli Chart.js raporları ve API güvenlik sertleştirmesi (CORS, 2 MB sınır, IP hız sınırı).
+- **Oyun sınırları:** Lichess `40–150` oyun, Chess.com `20–40` oyun (5'li aralıklarla).
+- **Dağıtım:** Statik `frontend/` klasörü GitHub Pages (`pages.yml`) üzerinden otomatik yayınlanır; backend ise `Dockerfile` ile herhangi bir container sunucusunda çalışır. Eski Streamlit sürümü (`app.py`) yedek olarak korunmaktadır.
 
-## Limitations
+## Disclaimer & Limitations
 
+- Unofficial tool — not affiliated with **Lichess** or **Chess.com**.
 - Findings are observational correlations rather than strict causal proofs.
 - Difficulty features are intentionally lightweight (no `multipv` gap or tactical motif detectors yet).
-- Chess.com free-tier cloud runs are CPU/RAM-constrained compared to Lichess API games.
 
 ## License
 
