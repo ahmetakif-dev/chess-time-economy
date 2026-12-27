@@ -4,7 +4,7 @@ Difficulty-adjusted time pressure, time allocation (**Allocation Skill**), and b
 
 > **Live Frontend:** https://ahmetakif-dev.github.io/chess-time-economy/
 > **API Health:** https://chess-time-economy-api.onrender.com/health
-> **How It Works:** Games are fetched directly in your browser (using your own IP to avoid shared-IP `429` rate limits) and sent to the FastAPI engine for difficulty-adjusted analysis. Chess.com PGNs are evaluated on the fly using **Stockfish** with SQLite game + FEN caching. *(The legacy Streamlit app `app.py` is kept as backup.)*
+> **How It Works (v2):** Games are fetched directly in your browser (using your own IP to avoid shared-IP `429` rate limits). **Chess.com PGNs** are evaluated right inside the browser using parallel **Stockfish 19 Lite (`single`) WASM** Web Workers with **4-field FEN deduplication**, **IndexedDB caching**, and forced-move shortcuts — keeping Render Free Tier strictly for LightGBM difficulty scoring & stats (with automatic server Stockfish fallback). *(The legacy Streamlit app `app.py` is kept as backup.)*
 
 <img width="512" height="253" alt="image" src="https://github.com/user-attachments/assets/adfcb794-3cda-4e9f-b496-98222a6b30a5" />
 <img width="512" height="253" alt="image" src="https://github.com/user-attachments/assets/87c4d914-e2ba-4a8a-b597-fe03063169fd" />
@@ -15,12 +15,14 @@ Difficulty-adjusted time pressure, time allocation (**Allocation Skill**), and b
 
 ## Features & UX
 
+- **In-Browser Stockfish 19 Lite WASM (v2):** Single-threaded `stockfish-19-lite-single` Web Workers run natively on GitHub Pages (no `COOP/COEP` headers required) with **IndexedDB FEN caching** and live `%` progress bar.
 - **Bilingual UI (TR / EN):** Switch languages live from the header toggle (`localStorage` persisted) without re-fetching games or re-running Stockfish.
-- **Browser-Side PGN Fetching:** Lichess (`40–150` games) and Chess.com (`20–40` games) games download directly in the visitor's browser with custom gradient range sliders and an animated platform toggle.
+- **Browser-Side PGN Fetching:** Lichess (`40–150` games) and Chess.com (`20–100` games) games download directly in the visitor's browser with custom gradient range sliders and an animated platform toggle.
 - **Figurine Algebraic Notation:** Critical move tables display language-neutral chess piece glyphs (`♔`, `♕`, `♖`, `♗`, `♘`, promotions `=♕`) with hover tooltips preserving the original SAN text.
-- **Live Loading Feedback:** Animated spinner, shimmer progress bar, and rotating chess-themed waiting messages in both Turkish and English.
+- **Live Loading Feedback:** Animated spinner, shimmer/determinate progress bar, and rotating chess-themed waiting messages in both Turkish and English.
+- **One-Click Summary Copy:** Shareable **Copy Summary / Özeti Kopyala** button inside the results bar copies KPIs and the live link to the clipboard.
 - **3 Focused Tabs & 5 KPI Cards:**
-  - **KPIs:** Games / Moves, Blunder Rate, Average Error Cost (`CPL`), Allocation Skill, and Riskiest Clock Range (matching the chart peak directly).
+  - **KPIs:** Games / Moves, Blunder Rate, Average Error Cost (`CPL`), Allocation Skill, and Riskiest Clock Range (matching the rounded chart peak consistently).
   - **Time Pressure:** Actual vs. expected blunder rate curve and excess blunder bar chart.
   - **Critical Moves:** Compact 4-column tables (*Move, Time Spent, Difficulty pill badge, Game link*) for rushed difficult positions and overthought easy positions.
   - **Error & Time Breakdown:** Error category doughnut chart and average error cost by game phase.
@@ -59,6 +61,15 @@ Single-player analysis was optimized with **three lossless changes** (`0.0000%` 
 
 Total cache footprint is under **1 MB** (`cache/difficulty_model.txt`: `695 KB`, SQLite cache for 40 games: `208 KB`).
 
+### Live Chess.com Benchmark (`v1` Render Free vs. `v2` Browser WASM)
+
+| Engine Mode | Sample | Games | Total Time | Server Stockfish Load |
+|---|---|---:|---:|---|
+| **v1 · Render Free (`0.1 vCPU`, `depth=7`)** | `Konavets` *(cold)* | 30 | `94.94 s` | `78.29 s` CPU on server |
+| **v2 · Browser WASM (`stockfish-19-lite-single`)** | **Daniil Dubov** *(parallel workers)* | **40** | **`~12 s`** | **`0 s`** *(runs on client)* |
+
+*(Repeat analyses and expanding game ranges get even faster via client-side **IndexedDB** caching keyed by `depth + 4-field FEN`.)*
+
 
 ## Project Structure
 
@@ -71,9 +82,11 @@ chess-time-economy/
 │   ├── main.py               # FastAPI bridge (CORS, payload cap, rate limit, Stockfish lock)
 │   └── requirements.txt      # Lightweight backend dependencies
 ├── frontend/
-│   ├── index.html            # Bilingual SPA layout, loading bar, footer
+│   ├── index.html            # Bilingual SPA layout, loading bar, copy button, footer
 │   ├── style.css             # Dark indigo glass UI, custom sliders, badges, animations
-│   └── app.js                # Browser PGN fetcher, Chart.js views, TR/EN, figurines, ticker
+│   ├── app.js                # Browser PGN fetcher, Chart.js views, TR/EN, figurines, summary copy
+│   ├── wasm_eval.js          # Parallel Stockfish 19 Lite WASM worker pool + IndexedDB FEN cache
+│   └── vendor/               # stockfish-19-lite-single.js + .wasm (~1.85 MB, no COOP/COEP)
 ├── cache/
 │   ├── difficulty_model.txt           # Pre-trained LightGBM model (695 KB)
 │   └── difficulty_model.txt.meta.json # Model metrics and difficulty quantile thresholds
@@ -146,10 +159,10 @@ python -m pytest -q
 
 ## Türkçe Özet
 
-Bu proje, Lichess ve Chess.com oyunlarındaki zaman baskısını pozisyon zorluğundan arındırarak ölçer. Yeni mimaride oyunlar **doğrudan tarayıcıdan** indirilir (ortak IP `429` sınırlarını aşmak için), analiz ve Chess.com için **Stockfish** değerlendirmesi ise **FastAPI + Docker** backend tarafında yapılır.
+Bu proje, Lichess ve Chess.com oyunlarındaki zaman baskısını pozisyon zorluğundan arındırarak ölçer. **v2** mimarisinde oyunlar **doğrudan tarayıcıdan** indirilir; **Chess.com** pozisyonları ise sunucuyu yormadan doğrudan tarayıcıda çalışan paralel **Stockfish 19 Lite (`single`) WASM** işçileri ve **IndexedDB** önbelleği ile değerlendirilir. Sunucu tarafı (FastAPI + LightGBM) ağırlıklı olarak zorluk modeli ve istatistikleri hesaplar (gerekirse yedek Stockfish olarak da devreye girer).
 
-- **Öne çıkanlar:** **TR/EN** canlı dil değişimi, taş sembollü notasyon (`♔`, `♕`, `♖`, `♗`, `♘`), esprili canlı bekleme mesajları, 5 özet KPI kartı, 3 sekmeli Chart.js raporları ve API güvenlik sertleştirmesi (CORS, 2 MB sınır, IP hız sınırı).
-- **Oyun sınırları:** Lichess `40–150` oyun, Chess.com `20–40` oyun (5'li aralıklarla).
+- **Öne çıkanlar:** Tarayıcı içi Stockfish WASM + IndexedDB önbellek (40 oyun **~12 sn**), **TR/EN** canlı dil değişimi, taş sembollü notasyon (`♔`, `♕`, `♖`, `♗`, `♘`), tek tıkla özet kopyalama butonu, esprili canlı bekleme mesajları, 5 özet KPI kartı, 3 sekmeli Chart.js raporları ve API güvenlik sertleştirmesi (CORS, 2 MB sınır, IP hız sınırı).
+- **Oyun sınırları:** Lichess `40–150` oyun, Chess.com `20–100` oyun (5'li aralıklarla).
 - **Dağıtım:** Statik `frontend/` klasörü GitHub Pages (`pages.yml`) üzerinden otomatik yayınlanır; backend ise `Dockerfile` ile herhangi bir container sunucusunda çalışır. Eski Streamlit sürümü (`app.py`) yedek olarak korunmaktadır.
 
 ## Disclaimer & Limitations

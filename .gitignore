@@ -36,3 +36,6 @@ results_*/
 .DS_Store
 Thumbs.db
 *.log
+
+# Local scratch scripts
+test_yuk.py

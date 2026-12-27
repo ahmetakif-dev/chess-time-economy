@@ -1,15 +1,80 @@
 /* Browser-side Stockfish WASM evaluator for Chess.com PGNs.
- * Uses single-threaded stockfish-19-lite (no COOP/COEP headers needed, works natively on GitHub Pages)
+ * Uses single-threaded stockfish-19-lite-single (no COOP/COEP headers needed, works natively on GitHub Pages)
  * with a parallel Web Worker pool (1 worker per core, up to 4 workers), 4-field FEN deduplication,
- * and forced-move shortcuts. Gracefully returns null if vendor files are missing so the API fallback runs.
+ * IndexedDB eval caching, and forced-move shortcuts. Gracefully returns null if vendor files are missing.
  */
 (function () {
   const WASM_JS_PATH = "vendor/stockfish-19-lite-single.js";
   const WASM_BIN_PATH = "vendor/stockfish-19-lite-single.wasm";
   const CHESS_JS_ESM = "https://cdn.jsdelivr.net/npm/chess.js@1.0.0-beta.8/+esm";
+  const CACHE_DB_NAME = "cte_wasm_cache";
+  const CACHE_DB_VERSION = 1;
+  const CACHE_STORE_NAME = "evals";
 
   let _assetsAvailable = null;
   let _chessMod = null;
+  let _cacheDbPromise = null;
+
+  function openEvalCacheDb() {
+    if (typeof indexedDB === "undefined") return Promise.resolve(null);
+    if (_cacheDbPromise) return _cacheDbPromise;
+    _cacheDbPromise = new Promise((resolve) => {
+      try {
+        const req = indexedDB.open(CACHE_DB_NAME, CACHE_DB_VERSION);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(CACHE_STORE_NAME)) {
+            db.createObjectStore(CACHE_STORE_NAME);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    return _cacheDbPromise;
+  }
+
+  function readCachedEvals(db, keys) {
+    if (!db || !keys.length) return Promise.resolve(new Map());
+    return new Promise((resolve) => {
+      const hits = new Map();
+      try {
+        const tx = db.transaction(CACHE_STORE_NAME, "readonly");
+        const store = tx.objectStore(CACHE_STORE_NAME);
+        for (const k of keys) {
+          const req = store.get(k);
+          req.onsuccess = () => {
+            if (req.result && typeof req.result === "object") {
+              hits.set(k, req.result);
+            }
+          };
+        }
+        tx.oncomplete = () => resolve(hits);
+        tx.onerror = () => resolve(hits);
+      } catch {
+        resolve(hits);
+      }
+    });
+  }
+
+  function writeCachedEvals(db, entries) {
+    if (!db || !entries.length) return Promise.resolve();
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(CACHE_STORE_NAME, "readwrite");
+        const store = tx.objectStore(CACHE_STORE_NAME);
+        for (const [k, score] of entries) {
+          store.put(score, k);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
 
   function fen4(fen) {
     return fen.split(" ").slice(0, 4).join(" ");
@@ -232,46 +297,74 @@
     const totalTasks = tasks.length;
     if (totalTasks === 0) return null;
 
-    // 2. Spin up parallel single-threaded WASM workers
-    const maxWorkers = Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1));
-    const workerCount = Math.min(maxWorkers, totalTasks);
-    let workers = [];
-    try {
-      workers = await Promise.all(
-        Array.from({ length: workerCount }, () => createEngineWorker(depth, moveTimeMs))
-      );
-    } catch {
-      workers.forEach((w) => w.terminate());
-      return null;
-    }
-
+    // 2. Check IndexedDB cache keyed by depth + 4-field FEN
     const evalCache = new Map();
-    let nextIdx = 0;
-    let doneCount = 0;
-    onProgress(0, totalTasks, 0, workerCount);
+    const cachePrefix = `d${depth}:`;
+    const db = await openEvalCacheDb();
+    const dbKeys = tasks.map(([key]) => `${cachePrefix}${key}`);
+    const dbHits = await readCachedEvals(db, dbKeys);
+    const missingTasks = [];
+    let cacheHits = 0;
 
-    try {
-      await Promise.all(
-        workers.map(async (w) => {
-          while (true) {
-            const idx = nextIdx++;
-            if (idx >= totalTasks) break;
-            const [key, fullFen] = tasks[idx];
-            const score = await w.evalFen(fullFen);
-            evalCache.set(key, score);
-            doneCount += 1;
-            if (doneCount % 5 === 0 || doneCount === totalTasks) {
-              const pct = Math.round((doneCount / totalTasks) * 100);
-              onProgress(doneCount, totalTasks, pct, workerCount);
-            }
-          }
-        })
-      );
-    } finally {
-      workers.forEach((w) => w.terminate());
+    for (const [key, fullFen] of tasks) {
+      const hit = dbHits.get(`${cachePrefix}${key}`);
+      if (hit) {
+        evalCache.set(key, hit);
+        cacheHits += 1;
+      } else {
+        missingTasks.push([key, fullFen]);
+      }
     }
 
-    // 3. Reconstruct annotated PGN with {[%eval ...] [%clk ...]}
+    // 3. Spin up parallel single-threaded WASM workers only for uncached FENs
+    const missingCount = missingTasks.length;
+    const maxWorkers = Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1));
+    const workerCount = missingCount > 0 ? Math.min(maxWorkers, missingCount) : 0;
+    const newCacheEntries = [];
+
+    if (workerCount > 0) {
+      let workers = [];
+      try {
+        workers = await Promise.all(
+          Array.from({ length: workerCount }, () => createEngineWorker(depth, moveTimeMs))
+        );
+      } catch {
+        workers.forEach((w) => w.terminate());
+        return null;
+      }
+
+      let nextIdx = 0;
+      let doneCount = 0;
+      onProgress(0, missingCount, 0, workerCount);
+
+      try {
+        await Promise.all(
+          workers.map(async (w) => {
+            while (true) {
+              const idx = nextIdx++;
+              if (idx >= missingCount) break;
+              const [key, fullFen] = missingTasks[idx];
+              const score = await w.evalFen(fullFen);
+              evalCache.set(key, score);
+              newCacheEntries.push([`${cachePrefix}${key}`, score]);
+              doneCount += 1;
+              if (doneCount % 5 === 0 || doneCount === missingCount) {
+                const pct = Math.round((doneCount / missingCount) * 100);
+                onProgress(doneCount, missingCount, pct, workerCount);
+              }
+            }
+          })
+        );
+      } finally {
+        workers.forEach((w) => w.terminate());
+      }
+
+      if (newCacheEntries.length > 0) {
+        writeCachedEvals(db, newCacheEntries);
+      }
+    }
+
+    // 4. Reconstruct annotated PGN with {[%eval ...] [%clk ...]}
     const annotatedGames = [];
     for (const g of parsedGames) {
       const tokens = [];
@@ -300,6 +393,7 @@
       pgn: annotatedGames.join("\n\n"),
       stockfishSec,
       uniqueFens: totalTasks,
+      cacheHits,
       forcedSkips,
       workers: workerCount,
     };

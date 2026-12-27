@@ -94,8 +94,20 @@ const I18N = {
       : `Oyunlar indirildi (${n} oyun), ancak analiz sunucusuna ulaşılamadı veya zaman aşımına uğradı. Daha az oyun seçip tekrar dene.`,
     errAnalyze: (d) => `Analiz hatası: ${d}`,
     statusWasm: (done, total, pct, w) => `Stockfish (tarayıcı · ${w} işçi): ${done}/${total} pozisyon (%${pct})`,
-    doneWasm: (g, m, fs, sf, w, ts) =>
-      `Tamamlandı: ${g} oyun / ${m} hamle (${fs} sn indirme, ${Number(sf).toFixed(2)} sn tarayıcı Stockfish · ${w} işçi, ${ts} sn toplam).`,
+    doneWasm: (g, m, fs, sf, w, ch, ts) => {
+      const workerPart = w > 0 ? ` · ${w} işçi` : "";
+      const cachePart = ch > 0 ? ` · ${ch} önbellek` : "";
+      return `Tamamlandı: ${g} oyun / ${m} hamle (${fs} sn indirme, ${Number(sf).toFixed(2)} sn tarayıcı Stockfish${workerPart}${cachePart}, ${ts} sn toplam).`;
+    },
+    copySummary: "Özeti Kopyala",
+    copiedSummary: "Kopyalandı!",
+    copyTemplate: (u, p, g, m, bl, cpl, al, risk) =>
+      `${u} (${p}) — Satranç Zaman Ekonomisi\n` +
+      `Oyun / Hamle: ${g} / ${m}\n` +
+      `Blunder Oranı: %${bl} | Ort. CPL: ${cpl}\n` +
+      `Allocation Skill: ${al}\n` +
+      `En Riskli Aralık: ${risk}\n` +
+      `${window.location.href}`,
     doneSf: (g, m, fs, sf, ch, fh, ts) =>
       Number(sf) > 0
         ? `Tamamlandı: ${g} oyun / ${m} hamle (${fs} sn indirme, ${Number(sf).toFixed(2)} sn Stockfish, ${ts} sn toplam).`
@@ -205,8 +217,20 @@ const I18N = {
       : `Downloaded ${n} games, but the analysis server did not respond or timed out. Try fewer games and retry.`,
     errAnalyze: (d) => `Analysis error: ${d}`,
     statusWasm: (done, total, pct, w) => `In-browser Stockfish (${w} workers): ${done}/${total} positions (${pct}%)`,
-    doneWasm: (g, m, fs, sf, w, ts) =>
-      `Done: ${g} games / ${m} moves (${fs}s fetch, ${Number(sf).toFixed(2)}s browser Stockfish · ${w} workers, ${ts}s total).`,
+    doneWasm: (g, m, fs, sf, w, ch, ts) => {
+      const workerPart = w > 0 ? ` · ${w} workers` : "";
+      const cachePart = ch > 0 ? ` · ${ch} cached` : "";
+      return `Done: ${g} games / ${m} moves (${fs}s fetch, ${Number(sf).toFixed(2)}s browser Stockfish${workerPart}${cachePart}, ${ts}s total).`;
+    },
+    copySummary: "Copy Summary",
+    copiedSummary: "Copied!",
+    copyTemplate: (u, p, g, m, bl, cpl, al, risk) =>
+      `${u} (${p}) — Chess Time Economy\n` +
+      `Games / Moves: ${g} / ${m}\n` +
+      `Blunder Rate: ${bl}% | Avg CPL: ${cpl}\n` +
+      `Allocation Skill: ${al}\n` +
+      `Riskiest Clock Range: ${risk}\n` +
+      `${window.location.href}`,
     doneSf: (g, m, fs, sf, ch, fh, ts) =>
       Number(sf) > 0
         ? `Done: ${g} games / ${m} moves (${fs}s fetch, ${Number(sf).toFixed(2)}s Stockfish, ${ts}s total).`
@@ -282,6 +306,8 @@ function applyStaticTranslations() {
   document.getElementById("tab-btn-pressure").textContent = t.tabPressure;
   document.getElementById("tab-btn-critical").textContent = t.tabCritical;
   document.getElementById("tab-btn-breakdown").textContent = t.tabBreakdown;
+  const copySummaryLabelEl = document.getElementById("copy-summary-label");
+  if (copySummaryLabelEl) copySummaryLabelEl.textContent = t.copySummary;
 
   document.getElementById("title-pressure-chart").textContent = t.titlePressure;
   document.getElementById("title-excess-chart").textContent = t.titleExcess;
@@ -342,9 +368,9 @@ function applySliderBounds(platform) {
   if (!maxGamesEl) return;
   if (platform === "chesscom") {
     maxGamesEl.min = "20";
-    maxGamesEl.max = "40";
+    maxGamesEl.max = "100";
     maxGamesEl.step = "5";
-    maxGamesEl.value = "20";
+    maxGamesEl.value = "40";
   } else {
     maxGamesEl.min = "40";
     maxGamesEl.max = "150";
@@ -611,13 +637,16 @@ function renderPressureCharts(clockSummary) {
   for (const row of clockSummary) {
     if (Number(row.excess) > Number(peak.excess)) peak = row;
   }
-  if (Number(peak.excess) > 0) {
+  const peakExpPct = Number((Number(peak.expected) * 100).toFixed(1));
+  const peakActPct = Number((Number(peak.raw_blunder) * 100).toFixed(1));
+  const peakDiffPp = Number((peakActPct - peakExpPct).toFixed(1));
+  if (peakDiffPp > 0) {
     const warn = Number(peak.moves) < 25 ? t.peakWarn : "";
     peakNoteEl.textContent = t.peakNote(
       t.formatClock(peak.clock_label),
-      (peak.expected * 100).toFixed(1),
-      (peak.raw_blunder * 100).toFixed(1),
-      (peak.excess * 100).toFixed(1),
+      peakExpPct.toFixed(1),
+      peakActPct.toFixed(1),
+      peakDiffPp.toFixed(1),
       peak.moves,
       warn
     );
@@ -805,12 +834,20 @@ function renderAllFromPayload(payload, meta) {
     if (worst === null || Number(row.excess) > Number(worst.excess)) worst = row;
   }
 
-  if (worst && Number(worst.excess) > 0) {
-    const pp = (Number(worst.excess) * 100).toFixed(1);
-    const mv = Number(worst.moves || 0);
-    thEl.textContent = t.formatClock(worst.clock_label);
-    const extraNote = mv < 25 ? t.kpiLowDataTag : "";
-    thNoteEl.textContent = t.kpiRiskNote(pp, mv, extraNote);
+  if (worst) {
+    const worstExpPct = Number((Number(worst.expected) * 100).toFixed(1));
+    const worstActPct = Number((Number(worst.raw_blunder) * 100).toFixed(1));
+    const worstDiffPp = Number((worstActPct - worstExpPct).toFixed(1));
+    if (worstDiffPp > 0) {
+      const pp = worstDiffPp.toFixed(1);
+      const mv = Number(worst.moves || 0);
+      thEl.textContent = t.formatClock(worst.clock_label);
+      const extraNote = mv < 25 ? t.kpiLowDataTag : "";
+      thNoteEl.textContent = t.kpiRiskNote(pp, mv, extraNote);
+    } else {
+      thEl.textContent = t.kpiRiskNone;
+      thNoteEl.textContent = t.kpiRiskNoneNote;
+    }
   } else if (cs.length > 0) {
     thEl.textContent = t.kpiRiskNone;
     thNoteEl.textContent = t.kpiRiskNoneNote;
@@ -838,7 +875,17 @@ function renderAllFromPayload(payload, meta) {
   if (meta) {
     const sf = payload.stockfish_stats;
     if (meta.wasm) {
-      setStatus(t.doneWasm(payload.games, payload.moves, meta.fetchSec, meta.wasm.stockfishSec, meta.wasm.workers, meta.totalSec));
+      setStatus(
+        t.doneWasm(
+          payload.games,
+          payload.moves,
+          meta.fetchSec,
+          meta.wasm.stockfishSec,
+          meta.wasm.workers,
+          meta.wasm.cacheHits || 0,
+          meta.totalSec
+        )
+      );
     } else if (sf) {
       setStatus(t.doneSf(payload.games, payload.moves, meta.fetchSec, sf.stockfish_sec, sf.cache_hits, sf.fen_cache_hits, meta.totalSec));
     } else {
@@ -867,7 +914,7 @@ form.addEventListener("submit", async (e) => {
   const platform = platformEl.value;
   const username = usernameEl.value.trim();
   const minAllowed = platform === "chesscom" ? 20 : 40;
-  const maxAllowed = platform === "chesscom" ? 40 : 150;
+  const maxAllowed = platform === "chesscom" ? 100 : 150;
   const maxGames = Math.max(minAllowed, Math.min(maxAllowed, Number(maxGamesEl.value) || minAllowed));
 
   if (!USERNAME_RE.test(username)) {
@@ -947,7 +994,7 @@ form.addEventListener("submit", async (e) => {
 
     const totalSec = ((performance.now() - t0) / 1000).toFixed(2);
     lastPayload = payload;
-    lastMeta = { fetchSec, totalSec, wasm: wasmMeta };
+    lastMeta = { fetchSec, totalSec, wasm: wasmMeta, platform };
     stopLoadingTicker();
     renderAllFromPayload(payload, lastMeta);
   } catch (err) {
@@ -958,5 +1005,52 @@ form.addEventListener("submit", async (e) => {
     submitBtn.disabled = false;
   }
 });
+
+const copySummaryBtn = document.getElementById("copy-summary-btn");
+if (copySummaryBtn) {
+  let copyTimer = null;
+  copySummaryBtn.addEventListener("click", async () => {
+    if (!lastPayload) return;
+    const t = T();
+    const p = lastMeta?.platform === "chesscom" ? "Chess.com" : "Lichess";
+    const al =
+      lastPayload.allocation_skill !== null
+        ? `${lastPayload.allocation_skill >= 0 ? "+" : ""}${lastPayload.allocation_skill.toFixed(3)}`
+        : "—";
+    const riskText = document.getElementById("kpi-threshold").textContent || "—";
+    const text = t.copyTemplate(
+      lastPayload.username,
+      p,
+      lastPayload.games,
+      lastPayload.moves,
+      lastPayload.blunder_rate_pct.toFixed(1),
+      Math.round(lastPayload.avg_cpl),
+      al,
+      riskText
+    );
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+      } catch {}
+      document.body.removeChild(ta);
+    }
+    const labelEl = document.getElementById("copy-summary-label");
+    if (labelEl) labelEl.textContent = t.copiedSummary;
+    copySummaryBtn.classList.add("copied");
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      if (labelEl) labelEl.textContent = T().copySummary;
+      copySummaryBtn.classList.remove("copied");
+    }, 2000);
+  });
+}
 
 applyStaticTranslations();
