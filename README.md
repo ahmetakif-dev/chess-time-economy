@@ -2,8 +2,8 @@
 
 Difficulty-adjusted time pressure, time allocation (**Allocation Skill**), and blunder analysis engine for **Lichess** and **Chess.com** games — powered by a **static HTML/CSS/JS frontend** (GitHub Pages) and a lightweight **FastAPI + Stockfish backend** (Docker), with full **EN / TR** support.
 
-> **Live Frontend:** https://ahmetakif-dev.github.io/chess-time-economy/
-> **API Health:** https://chess-time-economy-api.onrender.com/health
+## This project is now part of [Chess Hub](https://github.com/ahmetakif-dev/chess-hub)
+
 > **How It Works (v2):** Games are fetched directly in your browser (using your own IP to avoid shared-IP `429` rate limits). **Chess.com PGNs** are evaluated right inside the browser using parallel **Stockfish 19 Lite (`single`) WASM** Web Workers with **4-field FEN deduplication**, **IndexedDB caching**, and forced-move shortcuts — keeping Render Free Tier strictly for LightGBM difficulty scoring & stats (with automatic server Stockfish fallback). *(The legacy Streamlit app `app.py` is kept as backup.)*
 
 <img width="512" height="253" alt="image" src="https://github.com/user-attachments/assets/adfcb794-3cda-4e9f-b496-98222a6b30a5" />
